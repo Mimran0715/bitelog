@@ -4,7 +4,7 @@ import { GeistSans } from 'geist/font/sans';
 
 let title = 'Bitelog';
 let description =
-  'Understand how food makes you feel. ';
+  'Understand how food makes you feel with photo analysis, meal logs, and personal insights.';
 
 export const metadata = {
   title,
@@ -14,7 +14,7 @@ export const metadata = {
     title,
     description,
   },
-  metadataBase: new URL('https://nextjs-postgres-auth.vercel.app'),
+  metadataBase: new URL('https://bitelog.local'),
 };
 
 export default function RootLayout({
@@ -24,7 +24,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className={GeistSans.variable}>{children}</body>
+      <body className={`${GeistSans.variable} font-sans`}>{children}</body>
     </html>
   );
 }
