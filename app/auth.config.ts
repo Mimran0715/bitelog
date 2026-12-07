@@ -1,5 +1,8 @@
 import { NextAuthConfig } from 'next-auth';
 
+/** Pages that require a signed-in user. */
+const protectedPrefixes = ['/profile', '/settings'];
+
 export const authConfig = {
   pages: {
     signIn: '/login',
@@ -11,13 +14,13 @@ export const authConfig = {
   callbacks: {
     authorized({ auth, request: { nextUrl } }) {
       let isLoggedIn = !!auth?.user;
-      let isOnDashboard = nextUrl.pathname.startsWith('/protected');
+      let { pathname } = nextUrl;
 
-      if (isOnDashboard) {
-        if (isLoggedIn) return true;
-        return false; // Redirect unauthenticated users to login page
-      } else if (isLoggedIn) {
-        return Response.redirect(new URL('/protected', nextUrl));
+      if (protectedPrefixes.some((p) => pathname.startsWith(p))) {
+        return isLoggedIn; // false redirects to /login?callbackUrl=...
+      }
+      if (isLoggedIn && (pathname === '/login' || pathname === '/register')) {
+        return Response.redirect(new URL('/', nextUrl));
       }
 
       return true;

@@ -7,9 +7,14 @@
 }
 
 html {
-  background: #fafafa;
+  background: #faf5ee;
+  color: #2b211a;
 }
 
 body {
   margin: 0;
+}
+
+::selection {
+  background: #fadfcf;
 }
