@@ -1,36 +1,97 @@
-# Next.js + PostgreSQL Auth Starter
+# bitelog
 
-This is a [Next.js](https://nextjs.org/) starter kit that uses [NextAuth.js](https://next-auth.js.org/) for simple email + password login, [Drizzle](https://orm.drizzle.team) as the ORM, and a [Neon Postgres](https://vercel.com/postgres) database to persist the data.
+An AI food journal. Log what you ate with a quick sentence or a photo, check in on how you feel (skin, sleep, energy), and see how your food lines up with those outcomes over time.
 
-## Deploy Your Own
+This is a learning and portfolio project.
 
-You can clone & deploy it to Vercel with one click:
+## Features
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?demo-title=Next.js%20Prisma%20PostgreSQL%20Auth%20Starter&demo-description=Simple%20Next.js%2013%20starter%20kit%20that%20uses%20Next-Auth%20for%20auth%20and%20Prisma%20PostgreSQL%20as%20a%20database.&demo-url=https%3A%2F%2Fnextjs-postgres-auth.vercel.app%2F&demo-image=%2F%2Fimages.ctfassets.net%2Fe5382hct74si%2F7rsVQ1ZBSiWe9JGO6FUeZZ%2F210cba91036ca912b2770e0bd5d6cc5d%2Fthumbnail.png&project-name=Next.js%%20Prisma%20PostgreSQL%20Auth%20Starter&repository-name=nextjs-postgres-auth-starter&repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Fnextjs-postgres-auth-starter&from=templates&skippable-integrations=1&env=AUTH_SECRET&envDescription=Generate%20a%20random%20secret%3A&envLink=https://generate-secret.vercel.app/&stores=%5B%7B"type"%3A"postgres"%7D%5D)
+- **Log:** a single text box with a rotating prompt ("What did you eat today?"). Type a meal, take a photo, or drag in a file, and press Enter.
+- **Journal:** a mail-style view, with days on the left and that day's check-in, meals, photos and estimated totals on the right. You can search by meal, ingredient or tag.
+- **Analytics:** weekly stats, progress toward your goals, 14-day check-in trends, common meal tags, and simple patterns (e.g. "on days with late meals, your sleep averaged 2.0 vs 4.3").
+- **Accounts:** sign up, sign in, a profile with editable goals, and settings for:
+  - hiding calorie and macro numbers
+  - changing your password
+  - exporting your data
+  - deleting your account
 
-## Developing Locally
+## Status
 
-You can clone & create this repo with the following command
+This is a working UI prototype.
+
+- **In Postgres:** accounts (sign-up, sign-in, name, password).
+- **In your browser (localStorage):** journal entries, goals and preferences. They are mixed with about two weeks of generated sample data so the journal and analytics have something to show.
+- **Not built yet:** meal analysis (nutrition estimates and tags). Meals you log show "Awaiting analysis."
+
+The planned serverless AWS backend is described in [`BiteLog Design Doc.md`](./BiteLog%20Design%20Doc.md).
+
+## Tech stack
+
+- [Next.js 14](https://nextjs.org/) (App Router) with React and TypeScript
+- [Tailwind CSS](https://tailwindcss.com/) with a custom warm palette
+- [NextAuth.js v5 (beta)](https://authjs.dev/) for email + password sign-in
+- [Drizzle ORM](https://orm.drizzle.team/) over Postgres
+
+## Getting started
+
+**Prerequisites:**
+
+- Node.js 18.17 or newer
+- A Postgres database that accepts SSL connections. Neon, Vercel Postgres and AWS RDS all work.
+
+**1. Install dependencies.**
 
 ```bash
-npx create-next-app nextjs-typescript-starter --example "https://github.com/vercel/nextjs-postgres-auth-starter"
+npm install
 ```
 
-## Getting Started
-
-First, run the development server:
+**2. Create `.env.local` in the project root.** This file is ignored by git.
 
 ```bash
-pnpm dev
+POSTGRES_URL=postgres://USER:PASSWORD@HOST:5432/DATABASE
+AUTH_SECRET=        # generate with: openssl rand -hex 32
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+If the URL doesn't already include an `sslmode`, `?sslmode=require` is added automatically. The `User` table is created on first use, so there are no migrations to run.
 
-## Learn More
+**3. Start the dev server.**
 
-To learn more about Next.js, take a look at the following resources:
+```bash
+npm run dev
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Open [http://localhost:3000](http://localhost:3000).
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js/) - your feedback and contributions are welcome!
+Without a database, the Log, Journal and Analytics pages still work. Only sign-up and sign-in need one.
+
+## Scripts
+
+| Command         | What it does                                                                       |
+| --------------- | ---------------------------------------------------------------------------------- |
+| `npm run dev`   | Start the dev server with Turbopack                                                |
+| `npm run build` | Production build                                                                   |
+| `npm start`     | Run the production build (set `AUTH_TRUST_HOST=true` when not running on Vercel)   |
+| `npm run lint`  | Lint with ESLint                                                                   |
+
+## Project structure
+
+```
+app/
+  (main)/        Log (/), Journal, Analytics, Profile, Settings, plus the shared nav
+  (auth)/        Sign-in and sign-up pages
+  _components/   Shared form UI
+  _lib/          Types, sample data, local stores, server actions for accounts
+  auth.ts        NextAuth setup (credentials provider)
+  auth.config.ts Edge-safe auth config and route protection
+  db.ts          Postgres client and user queries
+middleware.ts    Protects /profile and /settings
+```
+
+## Docker
+
+```bash
+docker build -t bitelog .
+docker run -p 3000:3000 --env-file .env.local bitelog
+```
+
+The Dockerfile runs the dev server.
