@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { AccountMenu, type NavUser } from './account-menu';
+import { AccountMenu } from './account-menu';
 
 const links = [
   { href: '/', label: 'Log' },
@@ -10,7 +10,7 @@ const links = [
   { href: '/analytics', label: 'Analytics' },
 ];
 
-export function Nav({ user }: { user: NavUser | null }) {
+export function Nav() {
   const pathname = usePathname();
 
   return (
@@ -38,7 +38,7 @@ export function Nav({ user }: { user: NavUser | null }) {
         })}
       </nav>
       <div className="justify-self-end">
-        <AccountMenu user={user} />
+        <AccountMenu />
       </div>
     </header>
   );

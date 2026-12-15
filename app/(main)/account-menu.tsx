@@ -1,9 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { logout } from 'app/_lib/account-actions';
+import { useAuth } from 'app/_lib/auth';
 
 export type NavUser = { name: string | null; email: string };
 
@@ -26,7 +26,10 @@ export function Avatar({ user, size = 'sm' }: { user: NavUser; size?: 'sm' | 'lg
   );
 }
 
-export function AccountMenu({ user }: { user: NavUser | null }) {
+export function AccountMenu() {
+  const auth = useAuth();
+  const user = auth.user;
+  const router = useRouter();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -47,19 +50,16 @@ export function AccountMenu({ user }: { user: NavUser | null }) {
     };
   }, [open]);
 
+  if (auth.status === 'loading') return <span className="block h-8 w-8" />;
+
   if (!user) {
     return (
-      <div className="flex items-center gap-1 text-sm">
-        <Link href="/login" className="rounded-full px-3 py-1.5 font-medium text-sand-600 hover:bg-sand-100 hover:text-sand-900">
-          Sign in
-        </Link>
-        <Link
-          href="/register"
-          className="hidden rounded-full bg-clay-600 px-3.5 py-1.5 font-medium text-sand-25 hover:bg-clay-700 sm:block"
-        >
-          Sign up
-        </Link>
-      </div>
+      <Link
+        href="/login"
+        className="rounded-full px-3 py-1.5 text-sm font-medium text-sand-600 hover:bg-sand-100 hover:text-sand-900"
+      >
+        Sign in
+      </Link>
     );
   }
 
@@ -86,15 +86,19 @@ export function AccountMenu({ user }: { user: NavUser | null }) {
           </div>
           <MenuLink href="/profile">Profile &amp; goals</MenuLink>
           <MenuLink href="/settings">Settings</MenuLink>
-          <form action={logout} className="border-t border-sand-100 pt-1.5">
+          <div className="border-t border-sand-100 pt-1.5">
             <button
-              type="submit"
+              type="button"
               role="menuitem"
+              onClick={async () => {
+                await auth.signOut();
+                router.push('/');
+              }}
               className="block w-full px-4 py-2 text-left text-sm text-sand-700 hover:bg-sand-100"
             >
               Sign out
             </button>
-          </form>
+          </div>
         </div>
       )}
     </div>

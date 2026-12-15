@@ -1,36 +1,48 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
-import { dayKey, daysAgoKey, longDayLabel, relativeDayLabel, timeLabel } from 'app/_lib/dates';
-import { deleteEntry, useJournal } from 'app/_lib/journal-store';
+import { useEffect, useMemo, useState } from 'react';
+import { daysAgoKey, longDayLabel, relativeDayLabel, timeLabel } from 'app/_lib/dates';
+import { canDelete, useJournal } from 'app/_lib/journal';
 import { usePreferences } from 'app/_lib/preferences-store';
-import type { CheckIn, JournalEntry, Metric } from 'app/_lib/types';
+import type { CheckIn, FoodEntry, Metric } from 'app/_lib/types';
 
-type Day = { key: string; entries: JournalEntry[]; checkIn?: CheckIn };
+type Day = { key: string; entries: FoodEntry[]; checkIn?: CheckIn };
 
-function groupByDay(entries: JournalEntry[], checkIns: CheckIn[]): Day[] {
+function groupByDay(entries: FoodEntry[], checkIns: CheckIn[]): Day[] {
   const byKey = new Map<string, Day>();
   byKey.set(daysAgoKey(0), { key: daysAgoKey(0), entries: [] }); // today is always listed
   for (const entry of entries) {
-    const key = dayKey(new Date(entry.eatenAt));
+    const key = entry.localDate;
     if (!byKey.has(key)) byKey.set(key, { key, entries: [] });
     byKey.get(key)!.entries.push(entry);
   }
   for (const checkIn of checkIns) {
-    const day = byKey.get(checkIn.day);
+    const day = byKey.get(checkIn.date);
     if (day) day.checkIn = checkIn;
   }
-  for (const day of byKey.values()) day.entries.reverse(); // chronological within a day
+  for (const day of byKey.values()) day.entries.sort((a, b) => a.eatenAt.localeCompare(b.eatenAt));
   return Array.from(byKey.values()).sort((a, b) => b.key.localeCompare(a.key));
 }
 
+const itemNames = (e: FoodEntry) => e.items.map((i) => i.name);
+const title = (e: FoodEntry) => e.text || itemNames(e).join(', ') || 'Photo';
+
 export default function JournalPage() {
-  const { ready, entries, checkIns } = useJournal();
+  const { ready, entries, checkIns, error } = useJournal();
   const { showNutrition } = usePreferences();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [showDetailOnMobile, setShowDetailOnMobile] = useState(false);
+
+  // /journal?day=YYYY-MM-DD (linked from the chat after saving) opens that day.
+  useEffect(() => {
+    const day = new URLSearchParams(window.location.search).get('day');
+    if (day) {
+      setSelected(day);
+      setShowDetailOnMobile(true);
+    }
+  }, []);
 
   const days = useMemo(() => groupByDay(entries, checkIns), [entries, checkIns]);
   const visibleDays = useMemo(() => {
@@ -40,8 +52,8 @@ export default function JournalPage() {
       d.entries.some(
         (e) =>
           e.text.toLowerCase().includes(q) ||
-          e.analysis?.tags.some((t) => t.includes(q)) ||
-          e.analysis?.components.some((c) => c.includes(q)),
+          e.tags.some((t) => t.includes(q)) ||
+          itemNames(e).some((n) => n.toLowerCase().includes(q)),
       ),
     );
   }, [days, query]);
@@ -70,11 +82,12 @@ export default function JournalPage() {
             placeholder="Search meals, ingredients, tags"
             className="w-full rounded-lg border border-sand-200 bg-sand-50 px-3 py-2 text-sm outline-none placeholder:text-sand-400 focus:border-sand-400 focus:bg-sand-25"
           />
+          {error && <p className="mt-2 text-xs text-clay-700">{error}</p>}
         </div>
         <ul className="min-h-0 flex-1 overflow-y-auto">
           {visibleDays.map((day) => {
             const active = day.key === activeDay?.key;
-            const thumb = day.entries.flatMap((e) => e.attachments).find((a) => a.previewUrl);
+            const thumb = day.entries.find((e) => e.photoUrl)?.photoUrl;
             return (
               <li key={day.key}>
                 <button
@@ -95,9 +108,7 @@ export default function JournalPage() {
                       </span>
                     </div>
                     <p className="mt-0.5 truncate text-sm text-sand-600">
-                      {day.entries.length
-                        ? day.entries.map((e) => e.text || 'Photo').join(' · ')
-                        : 'Nothing logged yet'}
+                      {day.entries.length ? day.entries.map(title).join(' · ') : 'Nothing logged yet'}
                     </p>
                     {day.checkIn && (
                       <div className="mt-1.5 flex gap-3 text-xs text-sand-500">
@@ -109,11 +120,7 @@ export default function JournalPage() {
                   </div>
                   {thumb && (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={thumb.previewUrl}
-                      alt=""
-                      className="h-12 w-12 shrink-0 rounded-md object-cover"
-                    />
+                    <img src={thumb} alt="" className="h-12 w-12 shrink-0 rounded-md object-cover" />
                   )}
                 </button>
               </li>
@@ -126,15 +133,9 @@ export default function JournalPage() {
       </aside>
 
       {/* Day detail */}
-      <section
-        className={`min-h-0 flex-1 overflow-y-auto md:block ${showDetailOnMobile ? 'block' : 'hidden'}`}
-      >
+      <section className={`min-h-0 flex-1 overflow-y-auto md:block ${showDetailOnMobile ? 'block' : 'hidden'}`}>
         {activeDay && (
-          <DayDetail
-            day={activeDay}
-            showNutrition={showNutrition}
-            onBack={() => setShowDetailOnMobile(false)}
-          />
+          <DayDetail day={activeDay} showNutrition={showNutrition} onBack={() => setShowDetailOnMobile(false)} />
         )}
       </section>
     </div>
@@ -142,19 +143,16 @@ export default function JournalPage() {
 }
 
 function DayDetail({ day, showNutrition, onBack }: { day: Day; showNutrition: boolean; onBack: () => void }) {
-  const totals = day.entries.reduce(
-    (t, e) =>
-      e.analysis
-        ? {
-            calories: t.calories + e.analysis.calories,
-            protein: t.protein + e.analysis.protein,
-            carbs: t.carbs + e.analysis.carbs,
-            fat: t.fat + e.analysis.fat,
-          }
-        : t,
+  const withNutrition = day.entries.filter((e) => e.nutrition);
+  const totals = withNutrition.reduce(
+    (t, e) => ({
+      calories: t.calories + e.nutrition!.calories,
+      protein: t.protein + e.nutrition!.protein,
+      carbs: t.carbs + e.nutrition!.carbs,
+      fat: t.fat + e.nutrition!.fat,
+    }),
     { calories: 0, protein: 0, carbs: 0, fat: 0 },
   );
-  const analyzedCount = day.entries.filter((e) => e.analysis).length;
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-8">
@@ -183,30 +181,29 @@ function DayDetail({ day, showNutrition, onBack }: { day: Day; showNutrition: bo
               ))}
             </dl>
           ) : (
-            <p className="mt-3 text-sm text-sand-500">No check-in for this day yet.</p>
+            <p className="mt-3 text-sm text-sand-500">No check-in for this day.</p>
           )}
         </div>
         {showNutrition && (
           <div className="rounded-xl border border-sand-200 bg-sand-25 p-4">
             <h2 className="text-xs font-medium uppercase tracking-wide text-sand-500">Day totals</h2>
-            {analyzedCount ? (
+            {withNutrition.length ? (
               <>
                 <p className="mt-3 text-2xl font-semibold tabular-nums">
-                  {totals.calories.toLocaleString()}{' '}
+                  {Math.round(totals.calories).toLocaleString()}{' '}
                   <span className="text-sm font-normal text-sand-500">kcal (est.)</span>
                 </p>
                 <p className="mt-1 text-sm tabular-nums text-sand-600">
-                  {totals.protein}g protein · {totals.carbs}g carbs · {totals.fat}g fat
+                  {Math.round(totals.protein)}g protein · {Math.round(totals.carbs)}g carbs · {Math.round(totals.fat)}g fat
                 </p>
-                {analyzedCount < day.entries.length && (
+                {withNutrition.length < day.entries.length && (
                   <p className="mt-2 text-xs text-sand-500">
-                    Excludes {day.entries.length - analyzedCount} unanalyzed{' '}
-                    {day.entries.length - analyzedCount === 1 ? 'entry' : 'entries'}
+                    Excludes {day.entries.length - withNutrition.length} {day.entries.length - withNutrition.length === 1 ? 'entry' : 'entries'} without an estimate
                   </p>
                 )}
               </>
             ) : (
-              <p className="mt-3 text-sm text-sand-500">Totals appear once entries are analyzed.</p>
+              <p className="mt-3 text-sm text-sand-500">No nutrition estimates for this day.</p>
             )}
           </div>
         )}
@@ -231,32 +228,42 @@ function DayDetail({ day, showNutrition, onBack }: { day: Day; showNutrition: bo
   );
 }
 
-function EntryCard({ entry, showNutrition }: { entry: JournalEntry; showNutrition: boolean }) {
-  const a = entry.analysis;
+function EntryCard({ entry, showNutrition }: { entry: FoodEntry; showNutrition: boolean }) {
+  const { mode, removeEntry } = useJournal();
+  const n = entry.nutrition;
+  const c = entry.confidence;
+  const confidence = Math.round(((c.items + c.mealType + c.time + c.tags) / 4) * 100);
+
   return (
     <li className="rounded-xl border border-sand-200 bg-sand-25 p-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <time dateTime={entry.eatenAt} className="text-xs font-medium text-sand-500">
-            {timeLabel(entry.eatenAt)}
-          </time>
-          {entry.text && <p className="mt-1 whitespace-pre-wrap text-sand-900">{entry.text}</p>}
+          <p className="text-xs font-medium text-sand-500">
+            {entry.localTime ? timeLabel(entry.eatenAt) : 'Time not set'}
+            {entry.mealType !== 'unknown' && <span className="capitalize"> · {entry.mealType}</span>}
+          </p>
+          <p className="mt-1 whitespace-pre-wrap text-sand-900">{title(entry)}</p>
+          {entry.text && entry.items.length > 0 && (
+            <p className="mt-1 text-sm text-sand-500">
+              {entry.items.map((i) => (i.quantity ? `${i.name} (${i.quantity})` : i.name)).join(' · ')}
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {entry.status === 'pending' ? (
-            <span className="rounded-full bg-sand-100 px-2.5 py-1 text-xs font-medium text-sand-600">
-              Awaiting analysis
+          {entry.needsReview ? (
+            <span title={entry.reviewReason} className="rounded-full bg-honey/20 px-2.5 py-1 text-xs font-medium text-sand-800">
+              Needs review
             </span>
           ) : (
-            <span className="rounded-full bg-clay-50 px-2.5 py-1 text-xs font-medium text-clay-700">
-              {a?.confidence}% confidence
+            <span title="Average AI confidence across fields" className="rounded-full bg-clay-50 px-2.5 py-1 text-xs font-medium text-clay-700">
+              {confidence}% confidence
             </span>
           )}
-          {entry.userAdded && (
+          {canDelete(mode, entry) && (
             <button
               type="button"
               onClick={() => {
-                if (confirm('Delete this entry?')) deleteEntry(entry.id);
+                if (confirm('Delete this entry?')) removeEntry(entry.id).catch(() => alert('Could not delete. Try again.'));
               }}
               className="rounded-full px-2 py-1 text-xs text-sand-400 hover:bg-sand-100 hover:text-sand-700"
             >
@@ -266,46 +273,36 @@ function EntryCard({ entry, showNutrition }: { entry: JournalEntry; showNutritio
         </div>
       </div>
 
-      {entry.attachments.length > 0 && (
-        <ul className="mt-3 flex flex-wrap gap-2">
-          {entry.attachments.map((att, i) => (
-            <li key={`${att.name}-${i}`}>
-              {att.previewUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={att.previewUrl} alt={att.name} className="h-32 w-32 rounded-lg object-cover" />
-              ) : (
-                <span className="inline-block rounded-lg bg-sand-100 px-3 py-2 text-xs text-sand-600">
-                  📎 {att.name}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
+      {entry.photoUrl && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={entry.photoUrl} alt="Meal photo" className="mt-3 h-32 w-32 rounded-lg object-cover" />
       )}
 
-      {a && (
-        <>
-          {showNutrition && (
-            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm tabular-nums text-sand-600">
-              <span>
-                <span className="font-semibold text-sand-900">{a.calories}</span> kcal
-              </span>
-              <span>{a.protein}g protein</span>
-              <span>{a.carbs}g carbs</span>
-              <span>{a.fat}g fat</span>
-            </div>
-          )}
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {a.tags.map((tag) => (
-              <span
-                key={tag}
-                className="rounded-full border border-sand-200 px-2.5 py-0.5 text-xs text-sand-600"
-              >
-                {tag}
-              </span>
-            ))}
-          </div>
-        </>
+      {(entry.symptoms.length > 0 || entry.notes) && (
+        <p className="mt-3 text-sm text-sand-600">
+          {entry.symptoms.length > 0 && <>Felt: {entry.symptoms.join(', ')}. </>}
+          {entry.notes}
+        </p>
+      )}
+
+      {showNutrition && n && (
+        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm tabular-nums text-sand-600">
+          <span>
+            <span className="font-semibold text-sand-900">{Math.round(n.calories)}</span> kcal
+          </span>
+          <span>{Math.round(n.protein)}g protein</span>
+          <span>{Math.round(n.carbs)}g carbs</span>
+          <span>{Math.round(n.fat)}g fat</span>
+        </div>
+      )}
+      {entry.tags.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {entry.tags.map((tag) => (
+            <span key={tag} className="rounded-full border border-sand-200 px-2.5 py-0.5 text-xs text-sand-600">
+              {tag}
+            </span>
+          ))}
+        </div>
       )}
     </li>
   );

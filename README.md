@@ -6,22 +6,16 @@ This is a learning and portfolio project.
 
 ## Features
 
-- **Log:** a single text box with a rotating prompt ("What did you eat today?"). Type a meal, take a photo, or drag in a file, and press Enter.
+- **Chat to log:** one chat box with a rotating prompt. Say what you ate ("ramen for lunch, felt bloated after") or send a photo. The AI extracts items, meal type, time, tags (dairy, gluten, caffeine…), symptoms and a rough nutrition estimate, and shows them in an editable card with a confidence for each field. Nothing is saved until you confirm.
+- **Ask your journal:** the same box answers questions from your own data, such as "How many days this week did I have caffeine after 3pm?" or "How am I doing on my sleep goal?"
 - **Journal:** a mail-style view, with days on the left and that day's check-in, meals, photos and estimated totals on the right. You can search by meal, ingredient or tag.
-- **Analytics:** weekly stats, progress toward your goals, 14-day check-in trends, common meal tags, and simple patterns (e.g. "on days with late meals, your sleep averaged 2.0 vs 4.3").
-- **Accounts:** sign up, sign in, a profile with editable goals, and settings for:
-  - hiding calorie and macro numbers
-  - changing your password
-  - exporting your data
-  - deleting your account
+- **Analytics:** weekly stats, goal progress, 14-day check-in trends, common tags, and observations like "on days with late meals, your sleep averaged 2.0 vs 4.3". These are patterns in your logs, not medical advice.
+- **Public demo:** visitors who aren't signed in can explore sample data and chat with it. Their saves stay in the browser tab.
+- **Accounts:** invite-only sign-in with Amazon Cognito, a profile with editable goals, and settings to hide calorie numbers, change your password and export your data.
 
 ## Status
 
-The frontend is still a UI prototype. The AWS backend that replaces its local storage is built (Phase 2) and wired to the UI next (Phase 3).
-
-- **Frontend today:** accounts in Postgres via NextAuth, and journal entries, goals and preferences in the browser (localStorage), mixed with generated sample data.
-- **Backend ([`backend/`](./backend)):** chat with AI extraction and tool calling, entries, check-ins, goals, photo uploads and a public demo, deployed with AWS SAM. It runs locally with an in-memory store and a mock model, and it deploys with the mock model by default.
-- **Next:** Cognito sign-in replaces NextAuth and Postgres, and the chat, journal and analytics pages call the API.
+The frontend and the AWS backend are connected (Phases 1–3 done). Scheduled AI summaries (Phase 4) are next. The deployed stack uses a mock model until Bedrock quota is available, and switching to Nova 2 Lite is one deploy parameter.
 
 ## Architecture
 
@@ -68,66 +62,62 @@ Counts and statistics are computed in code from DynamoDB. The model only chooses
 
 ## Tech stack
 
-- [Next.js 14](https://nextjs.org/) (App Router) with React and TypeScript
-- [Tailwind CSS](https://tailwindcss.com/) with a custom warm palette
-- [NextAuth.js v5 (beta)](https://authjs.dev/) for email + password sign-in
-- [Drizzle ORM](https://orm.drizzle.team/) over Postgres
-- Backend: AWS SAM, Lambda (Node.js 22, TypeScript, esbuild), API Gateway HTTP API, DynamoDB, S3, Cognito, Amazon Bedrock (Nova 2 Lite), zod, vitest
+- Frontend: [Next.js 14](https://nextjs.org/) (App Router), React, TypeScript, [Tailwind CSS](https://tailwindcss.com/) with a custom warm palette, and [Amplify Auth](https://docs.amplify.aws/) for Cognito sign-in. Deployed on Vercel.
+- Backend: AWS SAM, Lambda (Node.js 22, TypeScript, esbuild), API Gateway HTTP API, DynamoDB, S3, Cognito, Amazon Bedrock (Nova 2 Lite), zod and vitest.
 
 ## Getting started
 
-**Prerequisites:**
+**Prerequisites:** Node.js 18.17 or newer.
 
-- Node.js 18.17 or newer
-- A Postgres database that accepts SSL connections. Neon, Vercel Postgres and AWS RDS all work.
-
-**1. Install dependencies.**
+### Option A: fully local (no AWS)
 
 ```bash
 npm install
+cd backend && npm install && npm run dev     # API on :4000, in-memory data, mock AI
+# in a second terminal, from the repo root:
+npm run dev                                   # app on http://localhost:3000
 ```
 
-**2. Create `.env.local` in the project root.** This file is ignored by git.
+With no Cognito settings, the app runs in **local mode**: you're signed in as a local test user, and any email and password works on `/login`. Sign out to see the public demo.
+
+### Option B: against the deployed stack
+
+Deploy the backend first ([`backend/README.md`](./backend/README.md)). Then create `.env.local` (ignored by git) from [`.env.example`](./.env.example) and fill it in with the stack outputs:
 
 ```bash
-POSTGRES_URL=postgres://USER:PASSWORD@HOST:5432/DATABASE
-AUTH_SECRET=        # generate with: openssl rand -hex 32
+sam list stack-outputs --stack-name bitelog-dev --profile bitelog
 ```
-
-If the URL doesn't already include an `sslmode`, `?sslmode=require` is added automatically. The `User` table is created on first use, so there are no migrations to run.
-
-**3. Start the dev server.**
 
 ```bash
-npm run dev
+NEXT_PUBLIC_API_URL=<ApiUrl>
+NEXT_PUBLIC_DEMO_API_URL=<DemoApiUrl>
+NEXT_PUBLIC_COGNITO_USER_POOL_ID=<UserPoolId>
+NEXT_PUBLIC_COGNITO_CLIENT_ID=<UserPoolClientId>
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
-
-Without a database, the Log, Journal and Analytics pages still work. Only sign-up and sign-in need one.
+These values are public: they end up in the browser bundle, and the API is protected by Cognito tokens, not by keeping them secret. Then run `npm run dev` and sign in with the account you created with the CLI.
 
 ## Scripts
 
-| Command         | What it does                                                                       |
-| --------------- | ---------------------------------------------------------------------------------- |
-| `npm run dev`   | Start the dev server with Turbopack                                                |
-| `npm run build` | Production build                                                                   |
-| `npm start`     | Run the production build (set `AUTH_TRUST_HOST=true` when not running on Vercel)   |
-| `npm run lint`  | Lint with ESLint                                                                   |
+| Command         | What it does                                  |
+| --------------- | --------------------------------------------- |
+| `npm run dev`   | Start the dev server with Turbopack           |
+| `npm run build` | Production build (also type-checks and lints) |
+| `npm start`     | Run the production build                      |
+| `npm run lint`  | Lint with ESLint                              |
+
+Backend scripts (tests, local API, deploy, seed) are in [`backend/README.md`](./backend/README.md).
 
 ## Project structure
 
 ```
 app/
-  (main)/        Log (/), Journal, Analytics, Profile, Settings, plus the shared nav
-  (auth)/        Sign-in and sign-up pages
+  (main)/        Chat (/), Journal, Analytics, Profile, Settings, plus the nav and demo banner
+  (auth)/        Sign-in page
   _components/   Shared form UI
-  _lib/          Types, sample data, local stores, server actions for accounts
-  auth.ts        NextAuth setup (credentials provider)
-  auth.config.ts Edge-safe auth config and route protection
-  db.ts          Postgres client and user queries
-middleware.ts    Protects /profile and /settings
+  _lib/          Auth (Amplify), API client, journal data provider, image resizing, preferences
 backend/         AWS SAM app: Lambdas, template.yaml, tests (see backend/README.md)
+  src/shared/    Schemas, stats and helpers shared by the backend and the app
 docs/            AWS account setup guide and IAM policies
 ```
 

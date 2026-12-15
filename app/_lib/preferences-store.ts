@@ -1,20 +1,17 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { goals as defaultGoals } from './mock-data';
-import type { Goal } from './types';
 
-// Prototype persistence for per-browser preferences. Move to the backend
-// (`/goals`, profile item) along with journal entries.
+// Display preferences, kept in this browser (they're about how this device
+// shows data, so they don't need the server). Goals moved to the API.
 
 export type Preferences = {
-  goals: Goal[];
-  /** Show calorie and macro estimates in the journal and analytics. */
+  /** Show calorie and macro estimates in the journal, chat and analytics. */
   showNutrition: boolean;
 };
 
-const STORAGE_KEY = 'bitelog.preferences.v1';
-const DEFAULTS: Preferences = { goals: defaultGoals, showNutrition: true };
+const STORAGE_KEY = 'bitelog.preferences.v2';
+const DEFAULTS: Preferences = { showNutrition: true };
 const listeners = new Set<() => void>();
 
 function read(): Preferences {
@@ -49,12 +46,4 @@ export function usePreferences(): Preferences & { ready: boolean } {
   }, []);
 
   return state;
-}
-
-/** Keys this app stores in the browser, for export and reset. */
-export const LOCAL_KEYS = ['bitelog.entries.v1', STORAGE_KEY];
-
-export function clearLocalData() {
-  // Callers reload or navigate afterwards so every store re-reads.
-  LOCAL_KEYS.forEach((key) => localStorage.removeItem(key));
 }

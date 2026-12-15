@@ -2,10 +2,11 @@
 
 import Link from 'next/link';
 import { useMemo } from 'react';
-import { dayKey, daysAgoKey, fromDayKey } from 'app/_lib/dates';
-import { useJournal } from 'app/_lib/journal-store';
+import { summarize } from 'backend/src/shared/stats';
+import { daysAgoKey, fromDayKey } from 'app/_lib/dates';
+import { useJournal } from 'app/_lib/journal';
 import { usePreferences } from 'app/_lib/preferences-store';
-import type { CheckIn, JournalEntry, Metric } from 'app/_lib/types';
+import type { CheckIn, FoodEntry, Metric } from 'app/_lib/types';
 
 const METRICS: { key: Metric; label: string; color: string }[] = [
   { key: 'skin', label: 'Skin', color: 'bg-coral' },
@@ -14,6 +15,8 @@ const METRICS: { key: Metric; label: string; color: string }[] = [
 ];
 
 const TREND_DAYS = 14;
+/** Window for tag-vs-check-in observations: more days, steadier averages. */
+const OBSERVATION_DAYS = 30;
 
 const average = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
@@ -22,73 +25,53 @@ function dayRange(count: number, offset = 0): string[] {
   return Array.from({ length: count }, (_, i) => daysAgoKey(offset + count - 1 - i));
 }
 
-function entriesIn(entries: JournalEntry[], keys: string[]) {
+function entriesIn(entries: FoodEntry[], keys: string[]) {
   const set = new Set(keys);
-  return entries.filter((e) => set.has(dayKey(new Date(e.eatenAt))));
+  return entries.filter((e) => set.has(e.localDate));
 }
 
 function checkInsIn(checkIns: CheckIn[], keys: string[]) {
   const set = new Set(keys);
-  return checkIns.filter((c) => set.has(c.day));
-}
-
-/**
- * Compare a check-in metric on days with vs without a meal tag.
- * Computed in code; phrased as an observation, not a conclusion.
- */
-function observation(entries: JournalEntry[], checkIns: CheckIn[], tag: string, metric: Metric) {
-  const taggedDays = new Set(
-    entries.filter((e) => e.analysis?.tags.includes(tag)).map((e) => dayKey(new Date(e.eatenAt))),
-  );
-  const withTag = checkIns.filter((c) => taggedDays.has(c.day)).map((c) => c[metric]);
-  const without = checkIns.filter((c) => !taggedDays.has(c.day)).map((c) => c[metric]);
-  if (withTag.length < 2 || without.length < 2) return null;
-  const a = average(withTag)!;
-  const b = average(without)!;
-  return { tag, metric, withTag: a, without: b, diff: a - b, n: withTag.length };
+  return checkIns.filter((c) => set.has(c.date));
 }
 
 export default function AnalyticsPage() {
-  const { ready, entries, checkIns } = useJournal();
-  const { ready: prefsReady, goals, showNutrition } = usePreferences();
+  const { ready, entries, checkIns, goals } = useJournal();
+  const { ready: prefsReady, showNutrition } = usePreferences();
 
   const stats = useMemo(() => {
     const thisWeek = dayRange(7);
     const lastWeek = dayRange(7, 7);
     const meals = entriesIn(entries, thisWeek);
     const prevMeals = entriesIn(entries, lastWeek);
-    const analyzed = meals.filter((e) => e.analysis);
-    const loggedDays = new Set(meals.map((e) => dayKey(new Date(e.eatenAt)))).size;
+    const withNutrition = meals.filter((e) => e.nutrition);
+    const loggedDays = new Set(meals.map((e) => e.localDate)).size;
     const recent = checkInsIn(checkIns, thisWeek);
     const prior = checkInsIn(checkIns, lastWeek);
     const metricAvg = (list: CheckIn[], m: Metric) => average(list.map((c) => c[m]));
 
     const trendDays = dayRange(TREND_DAYS);
-    const checkInByDay = new Map(checkIns.map((c) => [c.day, c]));
+    const checkInByDay = new Map(checkIns.map((c) => [c.date, c]));
 
     const tagCounts = new Map<string, number>();
     for (const e of entriesIn(entries, trendDays)) {
-      for (const t of e.analysis?.tags ?? []) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+      for (const t of e.tags) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
     }
     const topTags = Array.from(tagCounts.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6);
 
-    const observations = [
-      observation(entries, checkIns, 'late meal', 'sleep'),
-      observation(entries, checkIns, 'high protein', 'energy'),
-      observation(entries, checkIns, 'added sugar', 'skin'),
-      observation(entries, checkIns, 'high sodium', 'skin'),
-    ].filter((o): o is NonNullable<typeof o> => o !== null && Math.abs(o.diff) >= 0.3);
+    // Same code the chat's get_stats tool runs on the server.
+    const { observations } = summarize(entries, checkIns, [], daysAgoKey(OBSERVATION_DAYS - 1), daysAgoKey(0));
 
     return {
       meals: meals.length,
       mealsDelta: meals.length - prevMeals.length,
       loggedDays,
-      avgProtein: average(analyzed.map((e) => e.analysis!.protein)),
+      avgProtein: average(withNutrition.map((e) => e.nutrition!.protein)),
       avgCalories: average(
         thisWeek
-          .map((k) => entriesIn(analyzed, [k]).reduce((sum, e) => sum + e.analysis!.calories, 0))
+          .map((k) => entriesIn(withNutrition, [k]).reduce((sum, e) => sum + e.nutrition!.calories, 0))
           .filter((n) => n > 0),
       ),
       metrics: METRICS.map((m) => ({
@@ -290,7 +273,7 @@ export default function AnalyticsPage() {
           </ul>
           {showNutrition && (
             <p className="mt-4 text-sm text-sand-500">
-              Avg protein per analyzed meal:{' '}
+              Avg protein per meal with an estimate:{' '}
               <span className="font-medium text-sand-900">
                 {stats.avgProtein === null ? '–' : `${Math.round(stats.avgProtein)}g`}
               </span>

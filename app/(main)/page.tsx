@@ -1,9 +1,9 @@
 import { randomPrompt } from 'app/_lib/phrases';
-import { Capture } from './capture';
+import { Chat } from './chat';
 
 // Render per request so each visit gets a fresh prompt.
 export const dynamic = 'force-dynamic';
 
 export default function HomePage() {
-  return <Capture prompt={randomPrompt()} />;
+  return <Chat prompt={randomPrompt()} />;
 }
