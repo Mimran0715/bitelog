@@ -19,7 +19,7 @@ npm run build    # also type-checks and lints
 npm run lint     # next lint (extends next/core-web-vitals)
 ```
 
-npm is the package manager (`package-lock.json`). `pnpm-lock.yaml` is stale.
+npm is the package manager (`package-lock.json`). Keep it the only lockfile: Vercel picks the package manager from the lockfile.
 
 Docker: `Dockerfile` runs `next dev` on 0.0.0.0:3000. `docker-compose.yaml` is empty.
 
