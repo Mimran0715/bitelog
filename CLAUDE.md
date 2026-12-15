@@ -61,6 +61,6 @@ Environment (see `.env.example`): `POSTGRES_URL` (the code appends `?sslmode=req
 
 ## Gotchas
 
-- `index.js` (untracked) is a stray knex snippet with hard-coded RDS credentials, and `knex` is not a dependency. Do not commit it or copy its connection details anywhere.
+- `index.js` is gitignored. It once held a knex snippet with hard-coded credentials for an RDS database that has since been deleted, and it was removed from git history. Never commit connection strings or keys: keep them in `.env.local` or an AWS CLI profile.
 - Journal entries and goals are per-browser and not tied to the signed-in user. Profile stats include the generated sample data.
 - `next-auth` is pinned to `5.0.0-beta.4`. Its APIs differ from both v4 and later v5 betas, so check the installed version's types before you use newer Auth.js features.

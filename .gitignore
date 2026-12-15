@@ -35,3 +35,6 @@ yarn-error.log*
 # vercel
 .vercel
 .env*.local
+
+# stray local scripts that held credentials; never commit
+/index.js
