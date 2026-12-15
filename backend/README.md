@@ -147,8 +147,9 @@ FN=$(aws cloudformation describe-stacks --stack-name bitelog-dev --profile bitel
   --query "Stacks[0].Outputs[?OutputKey=='SummariesJobFunctionName'].OutputValue" --output text)
 aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
   --payload '{"period":"weekly"}' --profile bitelog /dev/stdout
-# -> {"period":"weekly","users":2,"written":2,"skipped":0,"failed":0}
 ```
+
+It prints the counts, for example `"users":2,"written":2,"skipped":0,"failed":0`.
 
 Locally, `npm run dev` runs both periods at startup; run again with `curl -X POST localhost:4000/dev/run-summaries -d '{"period":"daily"}'`. Pause the schedules with `--parameter-overrides SummariesState=DISABLED`.
 
