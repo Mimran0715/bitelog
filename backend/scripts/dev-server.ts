@@ -5,7 +5,9 @@
 //   npm run dev          -> http://localhost:4000
 //
 // Auth is faked: private routes act as the user "local-user". Both "local-user"
-// and "demo" start with the same generated sample data.
+// and "demo" start with the same generated sample data, and the summaries job
+// runs once at startup so the analytics page has summaries to show.
+// POST /dev/run-summaries {"period":"daily"|"weekly"} runs it again (local only).
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
@@ -26,7 +28,10 @@ const handlers = {
   checkIns: (await import('../src/handlers/check-ins')).handler,
   goals: (await import('../src/handlers/goals')).handler,
   demoData: (await import('../src/handlers/demo-data')).handler,
+  summaries: (await import('../src/handlers/summaries')).handler,
 };
+const { handler: summariesJob } = await import('../src/handlers/summaries-job');
+const { setUserLister } = await import('../src/lib/users');
 
 const PORT = Number(process.env.PORT ?? 4000);
 const ORIGIN = process.env.ALLOWED_ORIGIN ?? 'http://localhost:3000';
@@ -37,6 +42,10 @@ setPhotoStore(photos);
 
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 for (const user of ['demo', LOCAL_USER]) await getRepo().seed(user, seedData(timezone));
+
+// Stand-in for EventBridge Scheduler + Cognito ListUsers.
+setUserLister(async () => [LOCAL_USER]);
+for (const period of ['daily', 'weekly']) await summariesJob({ period });
 
 // Same routes as template.yaml. `auth` marks routes on the private (JWT) API.
 const routes: { method: string; path: string; handler: keyof typeof handlers; auth: boolean }[] = [
@@ -51,10 +60,12 @@ const routes: { method: string; path: string; handler: keyof typeof handlers; au
   { method: 'POST', path: '/goals', handler: 'goals', auth: true },
   { method: 'PUT', path: '/goals/{id}', handler: 'goals', auth: true },
   { method: 'DELETE', path: '/goals/{id}', handler: 'goals', auth: true },
+  { method: 'GET', path: '/summaries', handler: 'summaries', auth: true },
   { method: 'POST', path: '/demo/chat', handler: 'demoChat', auth: false },
   { method: 'GET', path: '/demo/food-entries', handler: 'demoData', auth: false },
   { method: 'GET', path: '/demo/check-ins', handler: 'demoData', auth: false },
   { method: 'GET', path: '/demo/goals', handler: 'demoData', auth: false },
+  { method: 'GET', path: '/demo/summaries', handler: 'demoData', auth: false },
 ];
 
 function match(method: string, pathname: string) {
@@ -92,7 +103,10 @@ function send(res: ServerResponse, status: number, body?: string, headers: Recor
 function routeIndex() {
   return {
     api: 'BiteLog local API (mock model, in-memory data). Private routes act as "local-user".',
-    routes: routes.map((r) => `${r.method} ${r.path}${r.auth ? '' : '  (public demo)'}`),
+    routes: [
+      ...routes.map((r) => `${r.method} ${r.path}${r.auth ? '' : '  (public demo)'}`),
+      'POST /dev/run-summaries  (local only: runs the scheduled summaries job; body {"period":"daily"|"weekly"})',
+    ],
     try: [
       `curl -s localhost:${PORT}/demo/goals`,
       `curl -s localhost:${PORT}/chat -H 'content-type: application/json' -d '{"messages":[{"role":"user","text":"I had ramen for lunch"}],"timezone":"America/Chicago"}'`,
@@ -125,6 +139,16 @@ createServer(async (req, res) => {
   // A browser visiting the root gets a list of routes instead of a bare 404.
   if (method === 'GET' && url.pathname === '/') {
     return send(res, 200, JSON.stringify(routeIndex(), null, 2), jsonHeader);
+  }
+
+  // Local stand-in for the EventBridge schedule (not part of the deployed API).
+  if (method === 'POST' && url.pathname === '/dev/run-summaries') {
+    try {
+      const { period } = JSON.parse((await readBody(req, 10_000)).toString('utf8') || '{}');
+      return send(res, 200, JSON.stringify(await summariesJob({ period })), jsonHeader);
+    } catch (err) {
+      return send(res, 400, JSON.stringify({ error: (err as Error).message }), jsonHeader);
+    }
   }
 
   const found = match(method, url.pathname);

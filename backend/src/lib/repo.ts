@@ -8,7 +8,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { config } from '../config';
-import type { CheckIn, FoodEntry, Goal } from '../shared/schema';
+import type { CheckIn, FoodEntry, Goal, PeriodSummary, SummaryPeriod } from '../shared/schema';
 import { addDays, compactUtc } from '../shared/time';
 
 // Data access for the single DynamoDB table (design doc section 5):
@@ -17,6 +17,7 @@ import { addDays, compactUtc } from '../shared/time';
 //   USER#<sub>         ENTRY#<yyyymmddThhmmssZ>-<rand>  food entry (id = the part after ENTRY#)
 //   USER#<sub>         CHECKIN#<YYYY-MM-DD>             daily check-in
 //   USER#<sub>         GOAL#<id>                        goal
+//   USER#<sub>         SUMMARY#<period>#<YYYY-MM-DD>    scheduled summary, keyed by its last day (TTL)
 //   USAGE#demo         DAY#<YYYY-MM-DD>                 demo model-call counter (TTL)
 //   USAGE#user#<sub>   DAY#<YYYY-MM-DD>                 per-user model-call counter (TTL)
 //
@@ -31,6 +32,10 @@ export interface Repo {
   listGoals(userId: string): Promise<Goal[]>;
   putGoal(userId: string, goal: Goal): Promise<void>;
   deleteGoal(userId: string, id: string): Promise<boolean>;
+  /** Save a scheduled summary (same period and end date overwrites, so reruns are safe). */
+  putSummary(userId: string, summary: PeriodSummary): Promise<void>;
+  /** Newest first. */
+  listSummaries(userId: string, period: SummaryPeriod, limit: number): Promise<PeriodSummary[]>;
   /** Atomically count one model call; false when the day's limit is reached. */
   takeModelCall(counterKey: string, limit: number): Promise<boolean>;
   /** Bulk load used by the seed script. */
@@ -38,6 +43,9 @@ export interface Repo {
 }
 
 const userPk = (userId: string) => `USER#${userId}`;
+const summarySk = (period: SummaryPeriod, to: string) => `SUMMARY#${period}#${to}`;
+/** Summaries delete themselves after this long (DynamoDB TTL). */
+const SUMMARY_TTL_DAYS = 180;
 const today = () => new Date().toISOString().slice(0, 10);
 
 /**
@@ -116,6 +124,30 @@ export class DynamoRepo implements Repo {
     return this.deleteKey(userPk(userId), `GOAL#${id}`);
   }
 
+  async putSummary(userId: string, summary: PeriodSummary) {
+    const ttl = Math.floor(Date.now() / 1000) + SUMMARY_TTL_DAYS * 86_400;
+    await this.db.send(
+      new PutCommand({
+        TableName: this.table,
+        Item: { PK: userPk(userId), SK: summarySk(summary.period, summary.to), ...summary, ttl },
+      }),
+    );
+  }
+
+  async listSummaries(userId: string, period: SummaryPeriod, limit: number) {
+    // One page is enough: Limit is small and the keys sort by date.
+    const page = await this.db.send(
+      new QueryCommand({
+        TableName: this.table,
+        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :p)',
+        ExpressionAttributeValues: { ':pk': userPk(userId), ':p': `SUMMARY#${period}#` },
+        ScanIndexForward: false, // newest first
+        Limit: limit,
+      }),
+    );
+    return (page.Items ?? []).map(({ PK, SK, ttl, ...rest }) => rest as PeriodSummary);
+  }
+
   private async deleteKey(PK: string, SK: string) {
     const res = await this.db.send(
       new DeleteCommand({ TableName: this.table, Key: { PK, SK }, ReturnValues: 'ALL_OLD' }),
@@ -176,6 +208,7 @@ export class MemoryRepo implements Repo {
   checkIns = new Map<string, CheckIn[]>();
   goals = new Map<string, Goal[]>();
   usage = new Map<string, number>();
+  summaries = new Map<string, PeriodSummary[]>();
 
   async listEntries(userId: string, from: string, to: string) {
     return (this.entries.get(userId) ?? [])
@@ -208,6 +241,16 @@ export class MemoryRepo implements Repo {
     const list = this.goals.get(userId) ?? [];
     this.goals.set(userId, list.filter((g) => g.id !== id));
     return list.some((g) => g.id === id);
+  }
+  async putSummary(userId: string, summary: PeriodSummary) {
+    const same = (x: PeriodSummary) => x.period === summary.period && x.to === summary.to;
+    this.summaries.set(userId, [...(this.summaries.get(userId) ?? []).filter((x) => !same(x)), summary]);
+  }
+  async listSummaries(userId: string, period: SummaryPeriod, limit: number) {
+    return (this.summaries.get(userId) ?? [])
+      .filter((x) => x.period === period)
+      .sort((a, b) => b.to.localeCompare(a.to))
+      .slice(0, limit);
   }
   async takeModelCall(counterKey: string, limit: number) {
     const key = `${counterKey}|${today()}`;

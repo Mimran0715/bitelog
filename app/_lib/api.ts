@@ -1,5 +1,5 @@
 import { config } from './config';
-import type { ChatResponse, CheckIn, Draft, FoodEntry, Goal } from './types';
+import type { ChatResponse, CheckIn, Draft, FoodEntry, Goal, PeriodSummary } from './types';
 
 // Thin client for the BiteLog API. Signed-in users call the private API with
 // their Cognito token; visitors call the public demo API, which is read-only.
@@ -64,6 +64,8 @@ export function createApi(mode: Mode, getToken: GetToken) {
     listCheckIns: async (from: string, to: string) =>
       (await call<{ checkIns: CheckIn[] }>(`${prefix(mode)}/check-ins${range(from, to)}`)).checkIns,
     listGoals: async () => (await call<{ goals: Goal[] }>(`${prefix(mode)}/goals`)).goals,
+    /** Written by the scheduled job; newest first. */
+    listSummaries: () => call<{ daily: PeriodSummary[]; weekly: PeriodSummary[] }>(`${prefix(mode)}/summaries`),
 
     // Private API only.
     saveEntry: async (draft: Draft) => (await call<{ entry: FoodEntry }>('/food-entries', post(draft))).entry,

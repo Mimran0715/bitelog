@@ -1,6 +1,8 @@
 import { looksLikeQuestion } from '../chat/intent';
 import { PHOTO_ONLY_PROMPT } from '../chat/prompt';
 import { KNOWN_TAGS, tagsFromText } from '../shared/tags';
+import { STATS_MARKER, type SummaryInput } from '../summaries/prompt';
+import { templateSummary } from '../summaries/template';
 import { addDays } from '../shared/time';
 import type { ContentBlock, ConverseInput, ConverseOutput, Message, ModelClient } from './types';
 
@@ -121,13 +123,21 @@ let counter = 0;
 export class MockModel implements ModelClient {
   readonly modelId = 'mock';
 
-  async converse({ system, messages }: ConverseInput): Promise<ConverseOutput> {
+  async converse({ system, messages, tools }: ConverseInput): Promise<ConverseOutput> {
     const last = messages[messages.length - 1];
     const reply = (content: ContentBlock[], stopReason = 'end_turn'): ConverseOutput => ({
       message: { role: 'assistant', content },
       stopReason,
       usage: { inputTokens: 0, outputTokens: 0 },
     });
+
+    // No tools offered: the summaries job wants text. Phrase the stats with the template.
+    if (tools.length === 0) {
+      const prompt = last.content.map((b) => ('text' in b ? b.text : '')).join('');
+      const at = prompt.indexOf(STATS_MARKER);
+      if (at < 0) return reply([{ text: 'Nothing to summarize.' }]);
+      return reply([{ text: templateSummary(JSON.parse(prompt.slice(at + STATS_MARKER.length)) as SummaryInput) }]);
+    }
 
     // Second turn: a tool ran, so answer from its result.
     const toolResult = last.content.find((b) => 'toolResult' in b);

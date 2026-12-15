@@ -13,6 +13,7 @@ These supersede the draft sections they mention.
 - **Public demo** (section 9). Anonymous visitors use a separate HTTP API (`/demo/*`) without an authorizer: read-only sample data, chat with a global daily cap, no photos. There's no demo Cognito user.
 - **Entry sort key** (section 5): `ENTRY#<yyyymmddThhmmssZ>-<rand>`. The part after `ENTRY#` is the entry id, so `DELETE /food-entries/{id}` needs no extra lookup.
 - **Budgets:** alerts at $10 and $25 (section 8).
+- **Scheduled insights** (sections 4 and 7): EventBridge Scheduler (`ScheduleV2`) invokes one job Lambda daily and weekly. It loops over Cognito users plus the demo, computes stats in code and has the model phrase them, with a template fallback. Summaries are stored as `SUMMARY#<period>#<date>` with a TTL and served by `GET /summaries`.
 - **Not built yet:** daily stats rollups via Streams (stats are computed on read), `PATCH` for entries, `/journal`, `/ai/summarize`, account deletion.
 
 ## 1. Overview

@@ -7,6 +7,7 @@ import { daysAgoKey, fromDayKey } from 'app/_lib/dates';
 import { useJournal } from 'app/_lib/journal';
 import { usePreferences } from 'app/_lib/preferences-store';
 import type { CheckIn, FoodEntry, Metric } from 'app/_lib/types';
+import { Summaries } from './summaries';
 
 const METRICS: { key: Metric; label: string; color: string }[] = [
   { key: 'skin', label: 'Skin', color: 'bg-coral' },
@@ -97,6 +98,8 @@ export default function AnalyticsPage() {
         <p className="text-sm font-medium text-clay-700">Analytics</p>
         <h1 className="mt-1 text-2xl font-semibold tracking-tight">Your last 7 days</h1>
       </header>
+
+      <Summaries />
 
       {/* Stat tiles */}
       <section

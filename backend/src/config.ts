@@ -32,6 +32,13 @@ export const config = {
     /** Shared by every demo visitor; resets at 00:00 UTC. */
     dailyModelCalls: num('DEMO_DAILY_MODEL_CALLS', 100),
   },
+  summaries: {
+    maxTokens: num('SUMMARY_MAX_TOKENS', 300),
+    /** Used for users who haven't logged anything with a timezone yet. */
+    defaultTimezone: process.env.SUMMARY_TIMEZONE || 'UTC',
+  },
+  /** Set only on the scheduled summaries function, which lists users from Cognito. */
+  userPoolId: process.env.USER_POOL_ID ?? '',
 };
 
 /** Partition used for the public, read-only sample data. */

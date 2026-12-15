@@ -1,9 +1,9 @@
 import { DEMO_USER_ID } from '../config';
 import { handle, HttpError, json, type Event } from '../lib/http';
 import { getRepo } from '../lib/repo';
-import { dateRange } from './common';
+import { dateRange, latestSummaries } from './common';
 
-// GET /demo/food-entries, /demo/check-ins, /demo/goals (public, read-only)
+// GET /demo/food-entries, /demo/check-ins, /demo/goals, /demo/summaries (public, read-only)
 // The sample journal shown to visitors who aren't logged in. This function's
 // IAM role can only Query the USER#demo partition, so it cannot read or write
 // any real user's data even if this code had a bug.
@@ -21,6 +21,8 @@ export const handler = handle(async (event: Event) => {
     }
     case 'GET /demo/goals':
       return json(200, { goals: await repo.listGoals(DEMO_USER_ID) });
+    case 'GET /demo/summaries':
+      return json(200, await latestSummaries(repo, DEMO_USER_ID));
     default:
       throw new HttpError(404, 'Not found');
   }

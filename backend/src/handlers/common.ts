@@ -1,3 +1,4 @@
+import type { Repo } from '../lib/repo';
 import { HttpError, type Event } from '../lib/http';
 import { LocalDate } from '../shared/schema';
 import { addDays, datesBetween } from '../shared/time';
@@ -21,4 +22,10 @@ export function pathParam(event: Event, name: string) {
   const value = event.pathParameters?.[name];
   if (!value || value.length > 100) throw new HttpError(400, `Missing ${name}`);
   return value;
+}
+
+/** Response of GET /summaries and GET /demo/summaries: newest first. */
+export async function latestSummaries(repo: Repo, userId: string) {
+  const [daily, weekly] = await Promise.all([repo.listSummaries(userId, 'daily', 7), repo.listSummaries(userId, 'weekly', 4)]);
+  return { daily, weekly };
 }

@@ -2,8 +2,6 @@
 
 An AI food journal. Log what you ate with a quick sentence or a photo, check in on how you feel (skin, sleep, energy), and see how your food lines up with those outcomes over time.
 
-This is a learning and portfolio project.
-
 ## Features
 
 - **Chat to log:** one chat box with a rotating prompt. Say what you ate ("ramen for lunch, felt bloated after") or send a photo. The AI extracts items, meal type, time, tags (dairy, gluten, caffeine…), symptoms and a rough nutrition estimate, and shows them in an editable card with a confidence for each field. Nothing is saved until you confirm.
@@ -15,7 +13,7 @@ This is a learning and portfolio project.
 
 ## Status
 
-The frontend and the AWS backend are connected (Phases 1–3 done). Scheduled AI summaries (Phase 4) are next. The deployed stack uses a mock model until Bedrock quota is available, and switching to Nova 2 Lite is one deploy parameter.
+All four phases are built: AWS setup, the serverless backend, the connected frontend, and scheduled daily and weekly AI summaries. The deployed stack uses a mock model until Bedrock quota is available, and switching to Nova 2 Lite is one deploy parameter.
 
 ## Architecture
 
@@ -31,6 +29,10 @@ flowchart LR
   Chat & DemoChat -- "Converse + tools" --> Bedrock["Bedrock<br/>Nova 2 Lite"]
   Chat & DemoChat & Data & DemoData --> DDB[("DynamoDB<br/>single table")]
   Chat -- "read photo" --> S3
+  Scheduler["EventBridge Scheduler<br/>daily + weekly"] --> Job["Lambda: summaries-job"]
+  Job -- "list users" --> Cognito
+  Job -- "phrase stats" --> Bedrock
+  Job --> DDB
 ```
 
 **How a message flows.** The landing page is a chat box backed by one endpoint, `POST /chat`. The Lambda sends the message (and an optional photo) to Amazon Nova 2 Lite through the Bedrock Converse API with three tools. The model picks one:
@@ -42,6 +44,8 @@ flowchart LR
 Counts and statistics are computed in code from DynamoDB. The model only chooses the tool and phrases the result, which keeps answers grounded in the user's own logs. The system prompt and UI state that BiteLog describes patterns, not medical advice.
 
 **Photos.** The browser resizes to a ~1024px JPEG, gets a presigned S3 PUT URL (scoped to the user's prefix, JPEG only, exact size, 5 minutes) and uploads directly to a private bucket. The chat request carries only the S3 key, and the chat Lambda reads the image (it has read-only access) and passes it to the model. Image bytes never go through API Gateway.
+
+**Scheduled summaries.** EventBridge Scheduler runs one Lambda every morning, and again on Mondays for the week. For each Cognito user (and the demo), it computes yesterday's or the last 7 days' stats in code, including progress on each goal. The model then turns those numbers into a short recap, and the analytics page shows it. If the model is unavailable or over its daily cap, a template writes the text, so a run never fails on the AI. Users with nothing logged are skipped, which costs nothing.
 
 **Key decisions**
 
@@ -55,6 +59,8 @@ Counts and statistics are computed in code from DynamoDB. The model only chooses
 | Separate public demo API | Demo routes have no authorizer and their own throttle, and can't be added to the private API without auth by accident. |
 | IAM scoped per function, with `dynamodb:LeadingKeys` | The demo functions can only read the `USER#demo` partition. Only the upload-URL function can write to S3. |
 | Invite-only Cognito | No open sign-up for a demo whose AI calls cost money. |
+| Summaries: stats in code, model only writes, template fallback | Every number in a summary is computed, not generated, and the job always produces something. |
+| Summaries: Scheduler invokes one Lambda that loops over users | Simple for a handful of users. At scale, the job would fan out one SQS message per user. |
 
 **Cost controls.** API Gateway throttling (stricter on the demo API), a per-user and a global demo daily cap on model calls (atomic DynamoDB counters with TTL), low `maxTokens`, short chat history, no photos in the demo, 14-day log retention, and AWS Budgets alerts at $10 and $25. All limits are template parameters. The main variable cost is Bedrock, at about $0.002 per chat message, and the demo cap bounds it at roughly $3 a month even if the demo is maxed out every day.
 

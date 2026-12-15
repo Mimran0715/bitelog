@@ -3,9 +3,10 @@ AWSTemplateFormatVersion: '2010-09-09'
 # plain CloudFormation (Lambda functions, IAM roles, API Gateway routes...).
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  BiteLog backend. Two HTTP APIs (private + public demo), seven small Lambda
-  functions, one DynamoDB table, a private S3 bucket for photos, and a Cognito
-  user pool. No VPC, NAT gateway or always-on servers, so idle cost is ~$0.
+  BiteLog backend. Two HTTP APIs (private + public demo), nine small Lambda
+  functions, one DynamoDB table, a private S3 bucket for photos, a Cognito
+  user pool, and two EventBridge schedules for daily and weekly summaries.
+  No VPC, NAT gateway or always-on servers, so idle cost is ~$0.
 
 # Settings you can change per deploy without touching code:
 #   npm run deploy -- --parameter-overrides ModelProvider=bedrock DemoDailyModelCalls=50
@@ -68,6 +69,18 @@ Parameters:
   LogRetentionDays:
     Type: Number
     Default: 14
+  SummariesState:
+    Type: String
+    AllowedValues: [ENABLED, DISABLED]
+    Default: ENABLED
+    Description: Turn the daily/weekly summary schedules on or off.
+  SummaryTimezone:
+    Type: String
+    Default: UTC
+    Description: IANA timezone the schedules run in (06:00 daily, Monday 06:30 weekly), e.g. America/Chicago. Also the fallback for users with no entries yet.
+  SummaryMaxTokens:
+    Type: Number
+    Default: 300
 
 # Settings every function shares.
 Globals:
@@ -145,7 +158,7 @@ Resources:
 
   # ---------------------------------------------------------------- Data
   # One DynamoDB table for everything (single-table design). Keys:
-  #   PK=USER#<sub>  SK=ENTRY#<utc>-<rand> | CHECKIN#<date> | GOAL#<id>
+  #   PK=USER#<sub>  SK=ENTRY#<utc>-<rand> | CHECKIN#<date> | GOAL#<id> | SUMMARY#<period>#<date> (TTL)
   #   PK=USAGE#...   SK=DAY#<date>   (model-call counters, auto-deleted by TTL)
   # On-demand billing: pay per request, nothing when idle.
   Table:
@@ -511,7 +524,7 @@ Resources:
                 ForAllValues:StringLike:
                   dynamodb:LeadingKeys: ['USER#*']
 
-  # GET /demo/food-entries, /demo/check-ins, /demo/goals: the public sample journal.
+  # GET /demo/food-entries, /demo/check-ins, /demo/goals, /demo/summaries: the public sample journal.
   DemoDataFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -535,6 +548,7 @@ Resources:
         Entries: { Type: HttpApi, Properties: { ApiId: !Ref DemoApi, Method: GET, Path: /demo/food-entries } }
         CheckIns: { Type: HttpApi, Properties: { ApiId: !Ref DemoApi, Method: GET, Path: /demo/check-ins } }
         Goals: { Type: HttpApi, Properties: { ApiId: !Ref DemoApi, Method: GET, Path: /demo/goals } }
+        Summaries: { Type: HttpApi, Properties: { ApiId: !Ref DemoApi, Method: GET, Path: /demo/summaries } }
       Policies:
         - Version: '2012-10-17'
           Statement:
@@ -545,6 +559,119 @@ Resources:
               Condition:
                 ForAllValues:StringEquals:
                   dynamodb:LeadingKeys: ['USER#demo']
+
+  # GET /summaries: read the summaries the scheduled job wrote. Query only.
+  SummariesFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/summaries.ts]
+    Properties:
+      CodeUri: .
+      Handler: summaries.handler
+      LoggingConfig:
+        LogGroup: !Ref SummariesLogs
+      Events:
+        List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /summaries } }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: ReadUserSummaries
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USER#*']
+
+  # ---------------------------------------------------------------- Scheduled summaries
+  # Not behind the API: EventBridge Scheduler invokes it directly. For every
+  # Cognito user plus the demo, it computes the period's stats in code and has
+  # the model phrase them (or uses a template), then saves SUMMARY#<period>#<date>.
+  # SAM creates each schedule plus a small IAM role that lets the scheduler
+  # invoke only this function.
+  SummariesJobFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/summaries-job.ts]
+    Properties:
+      CodeUri: .
+      Handler: summaries-job.handler
+      Timeout: 300 # users are processed one after another; fine for an invite-only app
+      LoggingConfig:
+        LogGroup: !Ref SummariesJobLogs
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+          SUMMARY_TIMEZONE: !Ref SummaryTimezone
+          SUMMARY_MAX_TOKENS: !Ref SummaryMaxTokens
+      Events:
+        Daily:
+          Type: ScheduleV2 # EventBridge Scheduler: cron with a timezone, free tier covers this easily
+          Properties:
+            Name: !Sub ${AWS::StackName}-daily-summaries
+            Description: Summarize yesterday for every user
+            ScheduleExpression: cron(0 6 * * ? *)
+            ScheduleExpressionTimezone: !Ref SummaryTimezone
+            Input: '{"period":"daily"}'
+            State: !Ref SummariesState
+            RetryPolicy: { MaximumRetryAttempts: 2 } # only if the whole run fails; reruns overwrite, never duplicate
+        Weekly:
+          Type: ScheduleV2
+          Properties:
+            Name: !Sub ${AWS::StackName}-weekly-summaries
+            Description: Summarize the last 7 days for every user
+            ScheduleExpression: cron(30 6 ? * MON *)
+            ScheduleExpressionTimezone: !Ref SummaryTimezone
+            Input: '{"period":"weekly"}'
+            State: !Ref SummariesState
+            RetryPolicy: { MaximumRetryAttempts: 2 }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: ListUsersToSummarize
+              Effect: Allow
+              Action: cognito-idp:ListUsers
+              Resource: !GetAtt UserPool.Arn
+            - Sid: ReadLogsAndWriteSummaries
+              Effect: Allow
+              Action: [dynamodb:Query, dynamodb:PutItem]
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USER#*']
+            - Sid: CountModelCalls # summaries count against the same daily caps as the chat
+              Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USAGE#*']
+            - Sid: CallTheModel
+              Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}
+                - !Sub arn:aws:bedrock:*::foundation-model/${BaseModelId}
 
   # ---------------------------------------------------------------- Logs
   # Explicit log groups so logs expire (Lambda's default keeps them forever).
@@ -569,6 +696,12 @@ Resources:
   DemoDataLogs:
     Type: AWS::Logs::LogGroup
     Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/demo-data', RetentionInDays: !Ref LogRetentionDays }
+  SummariesLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/summaries', RetentionInDays: !Ref LogRetentionDays }
+  SummariesJobLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/summaries-job', RetentionInDays: !Ref LogRetentionDays }
 
 # Values the frontend and the seed script need after a deploy:
 #   sam list stack-outputs --stack-name bitelog-dev --profile bitelog
@@ -587,3 +720,6 @@ Outputs:
     Value: !Ref PhotoBucket
   Region:
     Value: !Ref AWS::Region
+  SummariesJobFunctionName:
+    Description: For running the summaries job by hand (aws lambda invoke).
+    Value: !Ref SummariesJobFunction

@@ -5,6 +5,7 @@ export type {
   Draft,
   FoodEntry,
   Goal,
+  PeriodSummary,
 } from 'backend/src/shared/schema';
 
 export type Metric = 'skin' | 'sleep' | 'energy';

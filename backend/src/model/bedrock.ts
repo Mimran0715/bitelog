@@ -40,12 +40,15 @@ export class BedrockModel implements ModelClient {
           modelId: this.modelId,
           system: [{ text: system }],
           messages: messages.map((m) => ({ role: m.role, content: m.content.map(toBedrock) }) as BedrockMessage),
-          toolConfig: {
-            tools: tools.map((t) => ({
-              toolSpec: { name: t.name, description: t.description, inputSchema: { json: t.inputSchema as never } },
-            })),
-            toolChoice: { auto: {} },
-          },
+          // No tools (the summaries job) means plain text generation; Bedrock rejects an empty tool list.
+          toolConfig: tools.length
+            ? {
+                tools: tools.map((t) => ({
+                  toolSpec: { name: t.name, description: t.description, inputSchema: { json: t.inputSchema as never } },
+                })),
+                toolChoice: { auto: {} },
+              }
+            : undefined,
           // Low temperature: extraction should be consistent, not creative.
           inferenceConfig: { maxTokens, temperature: 0 },
         }),

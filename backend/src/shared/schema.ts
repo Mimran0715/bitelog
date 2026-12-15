@@ -14,6 +14,7 @@ export const MealType = z.enum(MEAL_TYPES);
 
 export const METRICS = ['skin', 'sleep', 'energy'] as const;
 export const Metric = z.enum(METRICS);
+export type Metric = z.infer<typeof Metric>;
 
 export const Nutrition = z.object({
   calories: z.number().min(0).max(5000),
@@ -121,3 +122,33 @@ export type ChatResponse = {
 
 export const DISCLAIMER =
   'BiteLog describes patterns in your own logs. It is not medical advice.';
+
+// ---- Scheduled summaries (Phase 4) ----
+
+export const SUMMARY_PERIODS = ['daily', 'weekly'] as const;
+export const SummaryPeriod = z.enum(SUMMARY_PERIODS);
+export type SummaryPeriod = z.infer<typeof SummaryPeriod>;
+
+/**
+ * A summary written by the scheduled job. The numbers in `stats` are computed
+ * in code (summarize()); the model only turns them into `text`.
+ */
+export type PeriodSummary = {
+  period: SummaryPeriod;
+  /** Local dates covered, inclusive. */
+  from: string;
+  to: string;
+  timezone: string;
+  text: string;
+  /** 'model' = written by the LLM; 'template' = the fallback text (model unavailable or over its cap). */
+  source: 'model' | 'template';
+  modelId: string;
+  stats: {
+    meals: number;
+    daysLogged: number;
+    days: number;
+    topTags: { tag: string; count: number; days: number }[];
+    goals: { id: string; title: string; metric: Metric; target: number; windowDays: number; daysMet: number; daysCheckedIn: number }[];
+  };
+  createdAt: string;
+};

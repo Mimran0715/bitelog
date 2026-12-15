@@ -129,6 +129,29 @@ curl -s "$API/chat" -H "Authorization: Bearer $TOKEN" -H 'content-type: applicat
 
 Logs: `sam logs --stack-name bitelog-dev --name ChatFunction --tail --profile bitelog`.
 
+## Scheduled summaries
+
+EventBridge Scheduler invokes `SummariesJobFunction` daily at 06:00 (`{"period":"daily"}`) and on Mondays at 06:30 (`{"period":"weekly"}`), in the `SummaryTimezone` parameter's timezone (default UTC). For every Cognito user plus the demo, the job:
+
+1. takes the user's timezone from their latest entry, so "yesterday" is their yesterday;
+2. computes the period's stats with `summarize()` (meals, tags, goal progress, observations);
+3. asks the model to phrase them in 2–4 sentences (no tools, `SummaryMaxTokens`), charged to the same daily model-call caps as the chat. If the model is busy, fails or is over its cap, a template writes the text instead;
+4. saves it as `SUMMARY#<period>#<last day>` (180-day TTL). Reruns overwrite, so retries never duplicate.
+
+Users with nothing logged in the period are skipped without a model call. The frontend shows the summaries on the analytics page (`GET /summaries`).
+
+Run it by hand after a deploy:
+
+```bash
+FN=$(aws cloudformation describe-stacks --stack-name bitelog-dev --profile bitelog \
+  --query "Stacks[0].Outputs[?OutputKey=='SummariesJobFunctionName'].OutputValue" --output text)
+aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
+  --payload '{"period":"weekly"}' --profile bitelog /dev/stdout
+# -> {"period":"weekly","users":2,"written":2,"skipped":0,"failed":0}
+```
+
+Locally, `npm run dev` runs both periods at startup; run again with `curl -X POST localhost:4000/dev/run-summaries -d '{"period":"daily"}'`. Pause the schedules with `--parameter-overrides SummariesState=DISABLED`.
+
 ## API
 
 Private API (`ApiUrl`, every route needs `Authorization: Bearer <Cognito JWT>`):
@@ -143,8 +166,9 @@ Private API (`ApiUrl`, every route needs `Authorization: Bearer <Cognito JWT>`):
 | GET / POST | `/check-ins` | `?from&to` / `{ date, skin, sleep, energy }` | `{ checkIns }` / `{ checkIn }` |
 | GET / POST | `/goals` | / `{ title, description, metric, target, days }` | `{ goals }` / `{ goal }` |
 | PUT / DELETE | `/goals/{id}` | goal body / | `{ goal }` / 204 |
+| GET | `/summaries` | | `{ daily, weekly }`: the newest 7 daily and 4 weekly summaries |
 
-Public demo API (`DemoApiUrl`, no auth, read-only, throttled separately): `POST /demo/chat` (no photos), `GET /demo/food-entries`, `GET /demo/check-ins`, `GET /demo/goals`.
+Public demo API (`DemoApiUrl`, no auth, read-only, throttled separately): `POST /demo/chat` (no photos), `GET /demo/food-entries`, `GET /demo/check-ins`, `GET /demo/goals`, `GET /demo/summaries`.
 
 Photo flow: `POST /food-entries/photo-upload-url` → browser `PUT`s the resized JPEG to `uploadUrl` with `content-type: image/jpeg` → `POST /chat` with `photoKey` → `POST /food-entries` with the draft (keeps `photoKey`). `GET /food-entries` returns a 1-hour `photoUrl` for each photo.
 
