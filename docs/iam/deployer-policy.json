@@ -87,24 +87,14 @@
       "Resource": "*"
     },
     {
-      "Sid": "CheckBedrockModels",
+      "Sid": "ManageTheGeminiKeyParameter",
       "Effect": "Allow",
       "Action": [
-        "bedrock:ListFoundationModels",
-        "bedrock:GetFoundationModel",
-        "bedrock:ListInferenceProfiles",
-        "bedrock:GetInferenceProfile"
+        "ssm:PutParameter",
+        "ssm:GetParameter",
+        "ssm:DeleteParameter"
       ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "SmokeTestNova2Lite",
-      "Effect": "Allow",
-      "Action": "bedrock:InvokeModel",
-      "Resource": [
-        "arn:aws:bedrock:us-east-2:ACCOUNT_ID:inference-profile/us.amazon.nova-2-lite-v1:0",
-        "arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0"
-      ]
+      "Resource": "arn:aws:ssm:us-east-2:ACCOUNT_ID:parameter/bitelog/*"
     }
   ]
 }

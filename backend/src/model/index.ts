@@ -1,13 +1,14 @@
 import { config } from '../config';
-import { BedrockModel } from './bedrock';
+import { getGeminiApiKey } from '../lib/secrets';
+import { GeminiModel } from './gemini';
 import { MockModel } from './mock';
 import type { ModelClient } from './types';
 
 let instance: ModelClient | undefined;
 
-/** MODEL_PROVIDER=mock|bedrock picks the implementation; the chat code never knows which. */
+/** MODEL_PROVIDER=mock|gemini picks the implementation; the chat code never knows which. */
 export function getModel(): ModelClient {
-  instance ??= config.modelProvider === 'bedrock' ? new BedrockModel(config.modelId) : new MockModel();
+  instance ??= config.modelProvider === 'gemini' ? new GeminiModel(config.modelId, getGeminiApiKey) : new MockModel();
   return instance;
 }
 

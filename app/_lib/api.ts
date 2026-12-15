@@ -38,7 +38,8 @@ async function request<T>(mode: Mode, path: string, getToken: GetToken, init: Re
   if (!res.ok) {
     const message =
       res.status === 429
-        ? 'Lots of requests right now. Wait a moment and try again.'
+        ? // The API's own limits (e.g. the demo photo) explain themselves; a gateway throttle doesn't.
+          (body.error ?? 'Lots of requests right now. Wait a moment and try again.')
         : res.status === 401
           ? 'Your session expired. Please sign in again.'
           : (body.error ?? body.message ?? `Request failed (${res.status})`);
@@ -56,7 +57,8 @@ export function createApi(mode: Mode, getToken: GetToken) {
 
   return {
     mode,
-    chat: (body: { messages: { role: 'user' | 'assistant'; text: string }[]; timezone: string; photoKey?: string }) =>
+    /** `photoKey`: an uploaded photo (signed in). `photo`: a base64 JPEG sent inline (demo only, never stored). */
+    chat: (body: { messages: { role: 'user' | 'assistant'; text: string }[]; timezone: string; photoKey?: string; photo?: string }) =>
       call<ChatResponse>(`${prefix(mode)}/chat`, post(body)),
 
     listEntries: async (from: string, to: string) =>

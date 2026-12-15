@@ -24,7 +24,7 @@ export async function handler(event: ScheduledEvent) {
   const users = [...(await listUserIds()), DEMO_USER_ID];
   const result = { period, users: users.length, written: 0, skipped: 0, failed: 0 };
 
-  // One at a time: a handful of users, and it keeps Bedrock well under its rate limits.
+  // One at a time: a handful of users, and it keeps Gemini's free tier well under its per-minute limit.
   for (const userId of users) {
     const demo = userId === DEMO_USER_ID;
     try {

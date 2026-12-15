@@ -2,18 +2,28 @@
 // process with in-memory data, in-memory photo storage and the mock model.
 // No AWS account, Docker or network needed.
 //
-//   npm run dev          -> http://localhost:4000
+//   npm run dev                         -> http://localhost:4000, mock model
+//   MODEL_PROVIDER=gemini npm run dev   -> real Gemini calls, key from GEMINI_API_KEY in ../.env.local
 //
 // Auth is faked: private routes act as the user "local-user". Both "local-user"
-// and "demo" start with the same generated sample data, and the summaries job
-// runs once at startup so the analytics page has summaries to show.
+// and "demo" start with the same generated sample data, and (with the mock model)
+// the summaries job runs once at startup so the analytics page has summaries to show.
 // POST /dev/run-summaries {"period":"daily"|"weekly"} runs it again (local only).
 
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { parseEnv } from 'node:util';
 
 process.env.DATA_STORE = 'memory';
 process.env.PHOTO_STORE = 'memory';
 process.env.MODEL_PROVIDER ??= 'mock';
+if (process.env.MODEL_PROVIDER === 'gemini' && !process.env.GEMINI_API_KEY) {
+  // Take only the key from the frontend's (gitignored) .env.local, not its other settings.
+  const envFile = new URL('../../.env.local', import.meta.url);
+  const key = existsSync(envFile) ? parseEnv(readFileSync(envFile, 'utf8')).GEMINI_API_KEY : undefined;
+  if (!key) throw new Error('MODEL_PROVIDER=gemini needs GEMINI_API_KEY (in the environment or ../.env.local)');
+  process.env.GEMINI_API_KEY = key;
+}
 
 // Import after setting the environment, because config is read at import time.
 const { MemoryPhotoStore, setPhotoStore } = await import('../src/lib/photos');
@@ -45,7 +55,8 @@ for (const user of ['demo', LOCAL_USER]) await getRepo().seed(user, seedData(tim
 
 // Stand-in for EventBridge Scheduler + Cognito ListUsers.
 setUserLister(async () => [LOCAL_USER]);
-for (const period of ['daily', 'weekly']) await summariesJob({ period });
+// With the real model, don't spend free-tier requests on every restart; run them on demand instead.
+if (config.modelProvider === 'mock') for (const period of ['daily', 'weekly']) await summariesJob({ period });
 
 // Same routes as template.yaml. `auth` marks routes on the private (JWT) API.
 const routes: { method: string; path: string; handler: keyof typeof handlers; auth: boolean }[] = [
@@ -160,7 +171,7 @@ createServer(async (req, res) => {
     return send(res, 404, JSON.stringify({ error: 'Not found', hint: `GET http://localhost:${PORT}/ lists the routes` }), jsonHeader);
   }
 
-  const body = (await readBody(req, 1_000_000)).toString('utf8');
+  const body = (await readBody(req, 3_000_000)).toString('utf8'); // room for an inline demo photo
   const event = {
     routeKey: `${found.route.method} ${found.route.path}`,
     rawPath: url.pathname,
@@ -169,7 +180,10 @@ createServer(async (req, res) => {
     headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])),
     queryStringParameters: Object.fromEntries(url.searchParams),
     pathParameters: found.params,
-    requestContext: found.route.auth ? { authorizer: { jwt: { claims: { sub: LOCAL_USER } } } } : {},
+    requestContext: {
+      http: { sourceIp: req.socket.remoteAddress ?? 'local' },
+      ...(found.route.auth && { authorizer: { jwt: { claims: { sub: LOCAL_USER } } } }),
+    },
   };
 
   const result = (await handlers[found.route.handler](event as never)) as { statusCode: number; body?: string; headers?: Record<string, string> };

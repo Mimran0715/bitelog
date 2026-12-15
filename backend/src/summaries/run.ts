@@ -76,7 +76,7 @@ export async function summarizeUser(input: SummarizeUserInput): Promise<Summariz
         modelId = model.modelId;
       }
     } catch (err) {
-      console.warn(JSON.stringify({ msg: 'summary model call failed, using template', userId, error: (err as Error).name }));
+      console.warn(JSON.stringify({ msg: 'summary model call failed, using template', userId, error: String(err) }));
     }
   }
 

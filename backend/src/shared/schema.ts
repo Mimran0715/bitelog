@@ -111,6 +111,23 @@ export const ChatRequest = z.object({
 });
 export type ChatRequest = z.infer<typeof ChatRequest>;
 
+/** Same limit as a signed-in upload (MAX_UPLOAD_BYTES); the browser resizes to ~1024px first. */
+export const DEMO_PHOTO_MAX_BYTES = 2_000_000;
+
+/**
+ * POST /demo/chat. Guests can't upload to S3, so a demo photo travels inline
+ * as a base64 JPEG and is never stored. The server limits it to one per IP a
+ * day plus a global daily cap.
+ */
+export const DemoChatRequest = ChatRequest.extend({
+  photo: z
+    .string()
+    .max(Math.ceil(DEMO_PHOTO_MAX_BYTES / 3) * 4)
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/, 'photo must be base64')
+    .optional(),
+});
+export type DemoChatRequest = z.infer<typeof DemoChatRequest>;
+
 export type ChatResponse = {
   reply: string;
   /** Present when the model called log_entry: show the confirmation card. */

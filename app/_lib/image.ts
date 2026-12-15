@@ -33,3 +33,11 @@ export async function resizeToJpeg(file: File): Promise<{ blob: Blob; previewUrl
   }
   throw new PhotoError('That photo is too large, even after resizing.');
 }
+
+/** Base64 (no data: prefix) for sending a photo inline in JSON, as the demo does. */
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}

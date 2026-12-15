@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and deploy the stack with the deploy user's CLI profile.
 # Extra arguments go to `sam deploy`, e.g.:
-#   npm run deploy -- --parameter-overrides ModelProvider=bedrock
+#   npm run deploy -- --parameter-overrides ModelProvider=gemini
 set -eu
 cd "$(dirname "$0")/.."
 

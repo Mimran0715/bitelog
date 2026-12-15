@@ -10,9 +10,15 @@ const num = (name: string, fallback: number) => {
 };
 
 export const config = {
-  /** 'mock' (keyword rules, free) or 'bedrock'. */
-  modelProvider: (process.env.MODEL_PROVIDER ?? 'mock') as 'mock' | 'bedrock',
-  modelId: process.env.MODEL_ID ?? 'us.amazon.nova-2-lite-v1:0',
+  /** 'mock' (keyword rules, free) or 'gemini' (Google Gemini API). */
+  modelProvider: (process.env.MODEL_PROVIDER ?? 'mock') as 'mock' | 'gemini',
+  modelId: process.env.MODEL_ID || 'gemini-3.5-flash-lite',
+  gemini: {
+    /** Set locally only (from .env.local). In AWS the key is read from SSM, see src/lib/secrets.ts. */
+    apiKey: process.env.GEMINI_API_KEY ?? '',
+    /** Name of the SSM SecureString parameter that holds the key. */
+    apiKeyParameter: process.env.GEMINI_API_KEY_PARAM ?? '',
+  },
   /** 'dynamodb' when deployed; 'memory' for the local dev server and tests. */
   dataStore: (process.env.DATA_STORE ?? 'dynamodb') as 'dynamodb' | 'memory',
   tableName: process.env.TABLE_NAME ?? '',
@@ -31,6 +37,10 @@ export const config = {
     historyTurns: num('DEMO_HISTORY_TURNS', 4),
     /** Shared by every demo visitor; resets at 00:00 UTC. */
     dailyModelCalls: num('DEMO_DAILY_MODEL_CALLS', 100),
+    /** Photos all demo visitors can send per UTC day (each also uses a model call). */
+    dailyPhotos: num('DEMO_DAILY_PHOTOS', 10),
+    /** Photos one IP address can send per UTC day. */
+    photosPerIp: num('DEMO_PHOTOS_PER_IP', 1),
   },
   summaries: {
     maxTokens: num('SUMMARY_MAX_TOKENS', 300),

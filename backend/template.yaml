@@ -9,7 +9,7 @@ Description: >
   No VPC, NAT gateway or always-on servers, so idle cost is ~$0.
 
 # Settings you can change per deploy without touching code:
-#   npm run deploy -- --parameter-overrides ModelProvider=bedrock DemoDailyModelCalls=50
+#   npm run deploy -- --parameter-overrides ModelProvider=gemini DemoDailyModelCalls=50
 Parameters:
   AllowedOrigins:
     Type: CommaDelimitedList
@@ -17,17 +17,21 @@ Parameters:
     Description: Browser origins allowed by CORS (add your Vercel URL).
   ModelProvider:
     Type: String
-    AllowedValues: [mock, bedrock]
+    AllowedValues: [mock, gemini]
     Default: mock
-    Description: mock = keyword rules, no AI cost. bedrock = Amazon Nova via Bedrock.
+    Description: mock = keyword rules, no AI cost. gemini = Google Gemini API (free tier from Google AI Studio).
   ModelId:
     Type: String
-    Default: us.amazon.nova-2-lite-v1:0
-    Description: Bedrock model or inference profile id used by the chat functions.
-  BaseModelId:
+    Default: gemini-3.5-flash-lite # Flash-Lite: fast, and its free-tier quota is separate from Flash's
+    Description: Gemini model id used by the chat and summaries functions (pinned, not a -latest alias).
+    # Fails the deploy if an old Bedrock id is carried over from an earlier stack (sam deploy reuses previous values).
+    AllowedPattern: ^gemini-[\w.-]+$
+    ConstraintDescription: must be a Gemini model id such as gemini-3.5-flash-lite
+  GeminiApiKeyParameter:
     Type: String
-    Default: amazon.nova-2-lite-v1:0
-    Description: Foundation model behind ModelId (needed for the IAM policy).
+    Default: /bitelog/gemini-api-key
+    AllowedPattern: ^/[\w./-]+$
+    Description: Name of the SSM SecureString parameter holding the Gemini API key. Create it once with the CLI (see docs/aws-setup.md); CloudFormation can't create SecureStrings.
   MaxTokens:
     Type: Number
     Default: 600
@@ -48,6 +52,10 @@ Parameters:
     Type: Number
     Default: 100
     Description: Model calls per UTC day shared by ALL demo visitors (the cost ceiling for the public demo).
+  DemoDailyPhotos:
+    Type: Number
+    Default: 10
+    Description: Photos per UTC day shared by ALL demo visitors (each IP also gets at most 1 a day). 0 turns demo photos off.
   ApiRateLimit:
     Type: Number
     Default: 5
@@ -100,6 +108,7 @@ Globals:
         MAX_UPLOAD_BYTES: !Ref MaxUploadBytes
         MODEL_PROVIDER: !Ref ModelProvider
         MODEL_ID: !Ref ModelId
+        GEMINI_API_KEY_PARAM: !Ref GeminiApiKeyParameter # just the name; only the model functions may read the value
         MAX_TOKENS: !Ref MaxTokens
         HISTORY_TURNS: !Ref HistoryTurns
         USER_DAILY_MODEL_CALLS: !Ref UserDailyModelCalls
@@ -325,15 +334,13 @@ Resources:
               Effect: Allow
               Action: s3:GetObject
               Resource: !Sub ${PhotoBucket.Arn}/uploads/*
-            - Sid: CallTheModel
+            - Sid: ReadTheGeminiKey # Gemini is called over HTTPS with this key; no AWS model permission needed
               Effect: Allow
-              Action: bedrock:InvokeModel
-              Resource:
-                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}
-                # A cross-region profile may run the model in any US region.
-                - !Sub arn:aws:bedrock:*::foundation-model/${BaseModelId}
+              Action: ssm:GetParameter # decrypting with the AWS managed aws/ssm key needs no extra KMS grant
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GeminiApiKeyParameter}
 
-  # POST /demo/chat: same chat loop on the sample data, tighter limits, no photos.
+  # POST /demo/chat: same chat loop on the sample data, tighter limits. A guest
+  # photo comes inline in the request (never stored), 1 per IP a day plus a global cap.
   DemoChatFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -353,6 +360,9 @@ Resources:
       Handler: demo-chat.handler
       Timeout: 20
       MemorySize: 512
+      Environment:
+        Variables:
+          DEMO_DAILY_PHOTOS: !Ref DemoDailyPhotos
       LoggingConfig:
         LogGroup: !Ref DemoChatLogs
       Events:
@@ -369,19 +379,17 @@ Resources:
               Condition:
                 ForAllValues:StringEquals:
                   dynamodb:LeadingKeys: ['USER#demo']
-            - Sid: CountDemoModelCalls
+            - Sid: CountDemoModelCallsAndPhotos # demo model calls, the global photo cap, per-IP (hashed) photo counters
               Effect: Allow
               Action: dynamodb:UpdateItem
               Resource: !GetAtt Table.Arn
               Condition:
-                ForAllValues:StringEquals:
-                  dynamodb:LeadingKeys: ['USAGE#demo']
-            - Sid: CallTheModel
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USAGE#demo', 'USAGE#demo-photo', 'USAGE#demo-photo#*']
+            - Sid: ReadTheGeminiKey # Gemini is called over HTTPS with this key; no AWS model permission needed
               Effect: Allow
-              Action: bedrock:InvokeModel
-              Resource:
-                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}
-                - !Sub arn:aws:bedrock:*::foundation-model/${BaseModelId}
+              Action: ssm:GetParameter # decrypting with the AWS managed aws/ssm key needs no extra KMS grant
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GeminiApiKeyParameter}
 
   # GET/POST /food-entries, DELETE /food-entries/{id}
   EntriesFunction:
@@ -666,12 +674,10 @@ Resources:
               Condition:
                 ForAllValues:StringLike:
                   dynamodb:LeadingKeys: ['USAGE#*']
-            - Sid: CallTheModel
+            - Sid: ReadTheGeminiKey # Gemini is called over HTTPS with this key; no AWS model permission needed
               Effect: Allow
-              Action: bedrock:InvokeModel
-              Resource:
-                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}
-                - !Sub arn:aws:bedrock:*::foundation-model/${BaseModelId}
+              Action: ssm:GetParameter # decrypting with the AWS managed aws/ssm key needs no extra KMS grant
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GeminiApiKeyParameter}
 
   # ---------------------------------------------------------------- Logs
   # Explicit log groups so logs expire (Lambda's default keeps them forever).

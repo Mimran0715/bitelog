@@ -6,8 +6,8 @@ A serverless API on AWS, defined in [`template.yaml`](./template.yaml) (AWS SAM)
 src/
   handlers/     one file per Lambda function (thin: auth, validation, response)
   chat/         the chat loop, system prompt and the three tools
-  model/        model interface + Bedrock adapter + free mock
-  lib/          DynamoDB repository, S3 photo store, HTTP helpers
+  model/        model interface + Gemini adapter + free mock
+  lib/          DynamoDB repository, S3 photo store, Gemini key from SSM, HTTP helpers
   shared/       schemas (zod), stats, time and tag helpers (dependency-light; the frontend will import these)
   seed-data.ts  generated sample journal
 scripts/        local dev server, seed script, deploy script
@@ -19,7 +19,7 @@ test/           vitest, fully offline
 ```bash
 cd backend
 npm install
-npm test          # 25 tests: schemas, tools, chat routing, quotas, handlers
+npm test          # 41 tests: schemas, tools, chat routing, quotas, handlers, Gemini adapter (stubbed, offline)
 npm run dev       # API on http://localhost:4000 with in-memory data and the mock model
 ```
 
@@ -33,13 +33,29 @@ curl -s localhost:4000/demo/chat -H 'content-type: application/json' \
   -d '{"messages":[{"role":"user","text":"How many days this week did I have caffeine after 3pm?"}],"timezone":"America/Chicago"}'
 ```
 
-## Mock mode
+## Mock mode and Gemini
 
-`MODEL_PROVIDER=mock` (the default everywhere, including the deployed stack's `ModelProvider` parameter) replaces Bedrock with keyword rules in `src/model/mock.ts`. It makes the same tool calls a model would, including for photos (it returns a low-confidence "meal from photo" draft), so the full flow runs at no AI cost. Switch to the real model with one deploy parameter:
+`MODEL_PROVIDER=mock` (the default everywhere, including the deployed stack's `ModelProvider` parameter) replaces Gemini with keyword rules in `src/model/mock.ts`. It makes the same tool calls a model would, including for photos (it returns a low-confidence "meal from photo" draft), so the full flow runs at no AI cost.
+
+`MODEL_PROVIDER=gemini` uses `src/model/gemini.ts` (official `@google/genai` SDK, model `MODEL_ID`, default `gemini-3.5-flash-lite`):
+
+- The three tools are Gemini function declarations with the same JSON Schemas, in `VALIDATED` mode, so `log_entry` arguments (items, tags, confidence values...) follow the schema and the draft has the same shape as before. Zod still re-checks them.
+- Photos are sent inline as base64 JPEG. Gemini's thought signatures are passed back on the next turn, as the API requires.
+- 429 (`RESOURCE_EXHAUSTED`), 5xx and timeouts become `ModelBusyError`: the chat offers the meal as a draft flagged for review, and the summaries job uses its template. The log line names the quota that ran out.
+
+Locally: put `GEMINI_API_KEY` in the root `.env.local` and run `MODEL_PROVIDER=gemini npm run dev`. The dev server then skips the startup summaries (run them with `POST /dev/run-summaries`) so restarts don't spend free-tier requests.
+
+In AWS: create the SSM SecureString once ([AWS setup §7](../docs/aws-setup.md#7-gemini-api-key-in-ssm-parameter-store)), then deploy with:
 
 ```bash
-npm run deploy -- --parameter-overrides ModelProvider=bedrock
+npm run deploy -- --parameter-overrides ModelProvider=gemini ModelId=gemini-3.5-flash-lite
 ```
+
+Pass `ModelId` too: on a stack first deployed for Bedrock, `sam deploy` would otherwise keep the old Nova id, and the template rejects that. Only the chat, demo-chat and summaries-job functions can read the key (`ssm:GetParameter` on that one parameter). Each reads it once per cold start and keeps it in memory; it never appears in a Lambda environment variable.
+
+**Free-tier limits.** Gemini's free tier is small and set per model and per project; check yours at https://aistudio.google.com/rate-limit. The default is Flash-Lite because `gemini-3.8-flash` allowed only 20 requests a day on this project and was often slow or overloaded, while `gemini-3.5-flash-lite` answered in about a second. A logged meal costs 1 request, a question 2, and each summary 1. If Gemini's limit is below the app's own caps (`UserDailyModelCalls`, `DemoDailyModelCalls`), Gemini's 429 arrives first and the fallbacks above take over; lower the caps if that happens often. Try another model with `--parameter-overrides ModelId=gemini-3.8-flash`.
+
+**Privacy.** On the Gemini free tier, Google may use prompts and responses (including photos) to improve its products, and human reviewers may read them. That's why the public demo runs on generated sample data, never real logs. Anything a signed-in user sends goes through the same free tier; enabling billing on the Google Cloud project moves the key to paid-tier terms, where prompts aren't used for training.
 
 ## Deploy
 
@@ -55,7 +71,7 @@ This runs `sam build`, then `sam deploy`, which shows the change set and waits f
 npm run deploy -- --parameter-overrides DemoDailyModelCalls=50 DemoRateLimit=1 AllowedOrigins=http://localhost:3000,https://your-app.vercel.app
 ```
 
-When passing `--parameter-overrides`, list every parameter you want to differ from its default; values from earlier deploys aren't remembered.
+For a parameter you don't pass, `sam deploy` keeps the stack's **previous value**, not the template's default. To change a parameter (or take a new default), pass it explicitly.
 
 Stack outputs (API URLs, Cognito ids, table name):
 
@@ -127,7 +143,20 @@ curl -s "$API/chat" -H "Authorization: Bearer $TOKEN" -H 'content-type: applicat
   -d '{"messages":[{"role":"user","text":"Two eggs on toast and a black coffee at 8"}],"timezone":"America/Chicago"}'
 ```
 
-Logs: `sam logs --stack-name bitelog-dev --name ChatFunction --tail --profile bitelog`.
+Logs: `sam logs --stack-name bitelog-dev --name ChatFunction --tail --profile bitelog`. Look for `model_call` (tokens per call) and `model_error` (with `busy: true` and the quota name on a 429).
+
+### Test photo analysis (signed in)
+
+```bash
+IMG=meal.jpg   # any JPEG under 2 MB
+R=$(curl -s "$API/food-entries/photo-upload-url" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "{\"contentType\":\"image/jpeg\",\"size\":$(wc -c < "$IMG" | tr -d ' ')}")
+curl -s -X PUT -H 'content-type: image/jpeg' --data-binary @"$IMG" "$(echo "$R" | jq -r .uploadUrl)" -o /dev/null -w '%{http_code}\n'
+curl -s "$API/chat" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "{\"messages\":[{\"role\":\"user\",\"text\":\"\"}],\"timezone\":\"America/Chicago\",\"photoKey\":\"$(echo "$R" | jq -r .key)\"}" | jq .
+```
+
+A `draft` with items and `"modelId": "gemini-3.5-flash-lite"` means Gemini saw the photo. A draft with `needsReview: true` and "Not analyzed: the AI was unavailable" means a 429 or timeout (check the logs).
 
 ## Scheduled summaries
 
@@ -169,7 +198,7 @@ Private API (`ApiUrl`, every route needs `Authorization: Bearer <Cognito JWT>`):
 | PUT / DELETE | `/goals/{id}` | goal body / | `{ goal }` / 204 |
 | GET | `/summaries` | | `{ daily, weekly }`: the newest 7 daily and 4 weekly summaries |
 
-Public demo API (`DemoApiUrl`, no auth, read-only, throttled separately): `POST /demo/chat` (no photos), `GET /demo/food-entries`, `GET /demo/check-ins`, `GET /demo/goals`, `GET /demo/summaries`.
+Public demo API (`DemoApiUrl`, no auth, read-only, throttled separately): `POST /demo/chat` (optional `photo`: a base64 JPEG sent inline and never stored; 1 per IP per UTC day and `DemoDailyPhotos` for everyone, else 429 with a friendly `error`), `GET /demo/food-entries`, `GET /demo/check-ins`, `GET /demo/goals`, `GET /demo/summaries`.
 
 Photo flow: `POST /food-entries/photo-upload-url` → browser `PUT`s the resized JPEG to `uploadUrl` with `content-type: image/jpeg` → `POST /chat` with `photoKey` → `POST /food-entries` with the draft (keeps `photoKey`). `GET /food-entries` returns a 1-hour `photoUrl` for each photo.
 

@@ -6,14 +6,14 @@ import { handler as uploadUrl } from '../src/handlers/upload-url';
 import { handler as demoData } from '../src/handlers/demo-data';
 
 // Minimal API Gateway HTTP API (v2) events.
-const event = (routeKey: string, body?: unknown, opts: { sub?: string; query?: Record<string, string>; path?: Record<string, string> } = {}) =>
+const event = (routeKey: string, body?: unknown, opts: { sub?: string; ip?: string; query?: Record<string, string>; path?: Record<string, string> } = {}) =>
   ({
     routeKey,
     body: body === undefined ? undefined : JSON.stringify(body),
     isBase64Encoded: false,
     queryStringParameters: opts.query,
     pathParameters: opts.path,
-    requestContext: opts.sub ? { authorizer: { jwt: { claims: { sub: opts.sub } } } } : {},
+    requestContext: { http: { sourceIp: opts.ip ?? '203.0.113.1' }, ...(opts.sub && { authorizer: { jwt: { claims: { sub: opts.sub } } } }) },
   }) as never;
 
 const call = async (fn: (e: never) => Promise<unknown>, e: never) => {
@@ -59,12 +59,42 @@ describe('handlers', () => {
     expect(ok.body.key).toMatch(/^uploads\/u2\/[0-9a-f-]+\.jpg$/);
   });
 
-  it('keeps the demo read-only and photo-free', async () => {
+  it('keeps the demo read-only and refuses S3 photo keys', async () => {
     const photo = await call(demoChat, event('POST /demo/chat', { messages: [{ role: 'user', text: 'lunch' }], timezone: 'UTC', photoKey: 'uploads/demo/x.jpg' }));
     expect(photo.status).toBe(400);
     const res = await call(demoChat, event('POST /demo/chat', { messages: [{ role: 'user', text: 'a banana' }], timezone: 'UTC' }));
     expect(res.body.draft).toBeDefined(); // a draft for the browser only; nothing saved
     const goals = await call(demoData, event('GET /demo/goals'));
     expect(goals.status).toBe(200);
+  });
+
+  describe('demo photos (inline, never stored)', () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64');
+    const photoChat = (ip: string, photo = jpeg) =>
+      call(demoChat, event('POST /demo/chat', { messages: [{ role: 'user', text: '' }], timezone: 'UTC', photo }, { ip }));
+
+    it('allows one photo per IP per day, with a friendly message after', async () => {
+      const first = await photoChat('198.51.100.7');
+      expect(first.status).toBe(200);
+      expect(first.body.draft).toBeDefined();
+      const second = await photoChat('198.51.100.7');
+      expect(second.status).toBe(429);
+      expect(second.body.error).toMatch(/used today's demo photo/);
+      expect((await photoChat('198.51.100.8')).status).toBe(200); // another visitor
+    });
+
+    it('refuses non-JPEG data without using the allowance', async () => {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64');
+      expect((await photoChat('198.51.100.9', png)).status).toBe(400);
+      expect((await photoChat('198.51.100.9')).status).toBe(200);
+    });
+
+    it('stops at the global daily cap', async () => {
+      const results = [];
+      for (let i = 0; i < 12; i++) results.push((await photoChat(`192.0.2.${i}`)).status);
+      expect(results).toContain(429); // 10 a day shared by everyone (some used by the tests above)
+      const last = await photoChat('192.0.2.200');
+      expect(last.body.error).toMatch(/all of today's photos/);
+    });
   });
 });

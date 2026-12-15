@@ -7,7 +7,10 @@ A portfolio project built on a serverless AWS backend. **Live demo:** https://bi
 ## Stack
 
 - **Frontend:** Next.js 14, React, TypeScript and Tailwind, deployed on Vercel.
-- **Backend (`backend/`):** AWS SAM, with Cognito, API Gateway, Lambda, DynamoDB, S3, Bedrock (Nova 2 Lite), EventBridge Scheduler, CloudWatch Logs and IAM.
+- **Backend (`backend/`):** AWS SAM, with Cognito, API Gateway, Lambda, DynamoDB, S3, EventBridge Scheduler, SSM Parameter Store, CloudWatch Logs and IAM.
+- **AI:** Google Gemini (`gemini-3.5-flash-lite`, free tier from Google AI Studio) for meal text, photos, chat and summaries, through the official `@google/genai` SDK. The model sits behind one interface, so a free mock runs locally and in tests.
+
+> **Privacy note:** On the Gemini free tier, Google may use prompts and responses (including photos) to improve its products, and human reviewers may read them. That's why the public demo runs on generated sample data, never real logs. Anything a signed-in user sends goes through the same free tier; enabling billing on the Google Cloud project moves the key to paid-tier terms, where prompts aren't used for training.
 
 ## Run it locally (no AWS needed)
 
@@ -16,6 +19,8 @@ npm install && (cd backend && npm install)
 cd backend && npm run dev   # API on :4000, in-memory data, mock AI
 npm run dev                 # in a second terminal, from the repo root: http://localhost:3000
 ```
+
+To use real Gemini locally, put `GEMINI_API_KEY=...` (from [Google AI Studio](https://aistudio.google.com/apikey)) in the root `.env.local` (gitignored) and start the API with `cd backend && MODEL_PROVIDER=gemini npm run dev`. For AWS, the key goes in SSM Parameter Store: see [AWS setup §7](./docs/aws-setup.md#7-gemini-api-key-in-ssm-parameter-store).
 
 ## Docs
 

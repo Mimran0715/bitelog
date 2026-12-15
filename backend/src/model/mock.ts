@@ -9,7 +9,7 @@ import type { ContentBlock, ConverseInput, ConverseOutput, Message, ModelClient 
 // A free, deterministic stand-in for the LLM, used locally, in tests and when
 // the stack is deployed with ModelProvider=mock. It makes the same tool calls
 // a real model would, using keyword rules, so the whole chat loop (routing,
-// validation, tools, quotas) runs without calling Bedrock.
+// validation, tools, quotas) runs without calling Gemini.
 
 const STATS_WORDS = /\b(goal|goals|progress|stats|statistics|average|summary|summari[sz]e|trend|pattern|patterns|doing|overall)\b/i;
 const SYMPTOMS = ['bloated', 'bloating', 'headache', 'nausea', 'nauseous', 'tired', 'cramps', 'heartburn', 'acne', 'breakout', 'gassy', 'jittery'];

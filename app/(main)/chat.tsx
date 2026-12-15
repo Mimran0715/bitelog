@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { DISCLAIMER } from 'backend/src/shared/schema';
 import { ApiError } from 'app/_lib/api';
 import { useJournal } from 'app/_lib/journal';
-import { PhotoError, resizeToJpeg } from 'app/_lib/image';
+import { blobToBase64, PhotoError, resizeToJpeg } from 'app/_lib/image';
 import { usePreferences } from 'app/_lib/preferences-store';
 import type { Draft } from 'app/_lib/types';
 import { DraftCard } from './draft-card';
@@ -26,6 +26,12 @@ type Message = {
 /** How many earlier messages go with each request (the API trims further). */
 const HISTORY = 8;
 
+/** Guests get one photo per tab session (the API also allows one per IP a day). */
+const DEMO_PHOTO_USED_KEY = 'bitelog-demo-photo-used';
+const DEMO_PHOTO_NOTICE =
+  'Try one photo in the demo. It’s analyzed by Google Gemini’s free tier, which may use it to improve Google’s products, so please don’t include people or anything personal.';
+const DEMO_PHOTO_USED = 'That was your demo photo. The full app analyzes a photo with every meal.';
+
 const EXAMPLES = [
   'Two eggs on sourdough and a black coffee at 8',
   'How many days this week did I have caffeine after 3pm?',
@@ -43,6 +49,18 @@ export function Chat({ prompt }: { prompt: string }) {
   const textRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const demo = journal.mode === 'demo';
+  const [demoPhotoUsed, setDemoPhotoUsed] = useState(false);
+  const photosLocked = demo && demoPhotoUsed;
+
+  // Read after mounting: sessionStorage doesn't exist during server rendering.
+  useEffect(() => {
+    setDemoPhotoUsed(sessionStorage.getItem(DEMO_PHOTO_USED_KEY) === '1');
+  }, []);
+
+  function markDemoPhotoUsed() {
+    sessionStorage.setItem(DEMO_PHOTO_USED_KEY, '1');
+    setDemoPhotoUsed(true);
+  }
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -79,7 +97,12 @@ export function Chat({ prompt }: { prompt: string }) {
 
     try {
       let photoKey: string | undefined;
-      if (sending) {
+      let inlinePhoto: string | undefined;
+      if (sending && demo) {
+        // Guests can't upload to S3: the demo photo goes inline with the message and isn't stored.
+        inlinePhoto = await blobToBase64(sending.blob);
+        markDemoPhotoUsed();
+      } else if (sending) {
         setBusy('uploading');
         photoKey = await journal.api.uploadPhoto(sending.blob);
       }
@@ -88,6 +111,7 @@ export function Chat({ prompt }: { prompt: string }) {
         messages: [...history, { role: 'user', text: message }],
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         photoKey,
+        photo: inlinePhoto,
       });
       setMessages((m) => [
         ...m,
@@ -103,6 +127,7 @@ export function Chat({ prompt }: { prompt: string }) {
   }
 
   const empty = messages.length === 0;
+  const photoHint = !demo ? undefined : photosLocked ? DEMO_PHOTO_USED : 'Try one photo in the demo';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -204,6 +229,10 @@ export function Chat({ prompt }: { prompt: string }) {
             className="block w-full resize-none rounded-t-2xl bg-transparent px-4 pt-3.5 text-base text-sand-900 placeholder-sand-400 outline-none"
           />
 
+          {demo && (photo || demoPhotoUsed) && (
+            <p className="px-4 pt-2 text-xs text-sand-500">{photo ? DEMO_PHOTO_NOTICE : DEMO_PHOTO_USED}</p>
+          )}
+
           {photo && (
             <div className="px-4 pt-2">
               <span className="relative inline-block">
@@ -223,10 +252,10 @@ export function Chat({ prompt }: { prompt: string }) {
 
           <div className="flex items-center justify-between gap-2 px-3 pb-3 pt-2">
             <div className="flex gap-1">
-              <PhotoButton label="Take photo" capture disabled={demo || !!busy} onFiles={pickPhoto} demo={demo}>
+              <PhotoButton label="Take photo" capture disabled={photosLocked || !!busy} onFiles={pickPhoto} hint={photoHint}>
                 <CameraIcon />
               </PhotoButton>
-              <PhotoButton label="Add photo" disabled={demo || !!busy} onFiles={pickPhoto} demo={demo}>
+              <PhotoButton label="Add photo" disabled={photosLocked || !!busy} onFiles={pickPhoto} hint={photoHint}>
                 <PaperclipIcon />
               </PhotoButton>
             </div>
@@ -253,20 +282,21 @@ function PhotoButton({
   label,
   capture,
   disabled,
-  demo,
+  hint,
   onFiles,
   children,
 }: {
   label: string;
   capture?: boolean;
   disabled: boolean;
-  demo: boolean;
+  /** Tooltip that replaces the label, e.g. the demo's photo allowance. */
+  hint?: string;
   onFiles: (files: FileList | null) => void;
   children: React.ReactNode;
 }) {
   return (
     <label
-      title={demo ? 'Sign in to add photos' : label}
+      title={hint ?? label}
       className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-sm text-sand-600 transition-colors ${
         disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:bg-sand-100 hover:text-sand-900'
       }`}

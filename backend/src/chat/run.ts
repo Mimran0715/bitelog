@@ -21,7 +21,8 @@ export type ChatOptions = {
   repo: Repo;
   model: ModelClient;
   request: ChatRequest;
-  photo?: { key: string; bytes: Uint8Array };
+  /** `key` is the S3 object for a signed-in upload; demo photos arrive inline and have none. */
+  photo?: { key?: string; bytes: Uint8Array };
   limits: { maxTokens: number; historyTurns: number; dailyModelCalls: number };
   /** DynamoDB counter key, e.g. `demo` (shared) or `user#<sub>`. */
   usageKey: string;

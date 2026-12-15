@@ -7,10 +7,10 @@ Status: Draft. A serverless AWS food journal built as a portfolio project. This 
 These supersede the draft sections they mention.
 
 - **IaC: AWS SAM** (section 4). Region **us-east-2**.
-- **Model: Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`, a config value). Nova (v1) Lite reached end of life on 2026-09-30.
+- **Model: Google Gemini** (`gemini-3.5-flash-lite`, a config value), replacing Amazon Nova 2 Lite on Bedrock. Bedrock's quota for Nova 2 Lite was 0 on the Free plan AWS account, so Bedrock is no longer used. The Gemini API key is an SSM SecureString. The free tier may use prompts for training, so the public demo uses sample data only. Sections that mention Bedrock describe the original plan.
 - **Synchronous analysis** (sections 4 and 7). Text and photo extraction happens inside the chat request, and the user confirms an editable draft before anything is saved. There's no S3-event analysis Lambda and no `pending` status.
 - **One chat endpoint with tool use** (section 6): `POST /chat`, where the model calls `log_entry`, `query_entries` or `get_stats`. The "AI companion chat" moved from deferred to core.
-- **Public demo** (section 9). Anonymous visitors use a separate HTTP API (`/demo/*`) without an authorizer: read-only sample data, chat with a global daily cap, no photos. There's no demo Cognito user.
+- **Public demo** (section 9). Anonymous visitors use a separate HTTP API (`/demo/*`) without an authorizer: read-only sample data and chat with a global daily cap. One photo per guest: sent inline (never stored), limited to 1 per IP a day and `DemoDailyPhotos` overall, with a notice that the Gemini free tier may use it. There's no demo Cognito user.
 - **Entry sort key** (section 5): `ENTRY#<yyyymmddThhmmssZ>-<rand>`. The part after `ENTRY#` is the entry id, so `DELETE /food-entries/{id}` needs no extra lookup.
 - **Budgets:** alerts at $10 and $25 (section 8).
 - **Scheduled insights** (sections 4 and 7): EventBridge Scheduler (`ScheduleV2`) invokes one job Lambda daily and weekly. It loops over Cognito users plus the demo, computes stats in code and has the model phrase them, with a template fallback. Summaries are stored as `SUMMARY#<period>#<date>` with a TTL and served by `GET /summaries`.

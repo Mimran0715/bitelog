@@ -72,40 +72,32 @@ aws sts get-caller-identity --profile bitelog   # should show user/bitelog-deplo
 
 All project commands will use `--profile bitelog`, or `export AWS_PROFILE=bitelog` in your shell.
 
-## 7. Confirm Bedrock access to Nova 2 Lite
+## 7. Gemini API key in SSM Parameter Store
 
-Since late 2025, Bedrock turns on Amazon's serverless models (including Nova) by default in commercial regions, so there is no model access form to submit. Check that the inference profile is there:
+BiteLog's AI is Google Gemini, not Bedrock: Bedrock's quota for Nova 2 Lite is applied at 0 on Free plan AWS accounts, and the deploy can't raise it.
 
-```bash
-aws bedrock get-inference-profile --profile bitelog --region us-east-2 \
-  --inference-profile-identifier us.amazon.nova-2-lite-v1:0 --query status
-# "ACTIVE"
-```
-
-Optional smoke test. It's one real call and costs a fraction of a cent:
+1. Create a key at [Google AI Studio → API keys](https://aistudio.google.com/apikey). The free tier needs no billing.
+2. Add the `ManageTheGeminiKeyParameter` statement from [`iam/deployer-policy.json`](./iam/deployer-policy.json) to the deploy user's policy, if it isn't there yet.
+3. Store the key as a SecureString. `read -rs` keeps it out of your shell history and off the screen:
 
 ```bash
-aws bedrock-runtime converse --profile bitelog --region us-east-2 \
-  --model-id us.amazon.nova-2-lite-v1:0 \
-  --messages '[{"role":"user","content":[{"text":"Reply with the word ok."}]}]' \
-  --inference-config maxTokens=10 --query 'output.message.content[0].text'
+read -rs GEMINI_KEY   # paste the key, press Enter
+aws ssm put-parameter --profile bitelog --region us-east-2 \
+  --name /bitelog/gemini-api-key --type SecureString --value "$GEMINI_KEY"
+unset GEMINI_KEY
 ```
 
-An `AccessDeniedException` here usually means a placeholder `ACCOUNT_ID` is left in the policy.
+To rotate the key later, run the same command with `--overwrite`. Running Lambdas pick up the new key on their next cold start; to force that, redeploy or update any function setting.
 
-### If the smoke test says "Too many tokens per day"
+4. Check it's there without printing the value: `aws ssm describe-parameters --profile bitelog --region us-east-2 --parameter-filters Key=Name,Values=/bitelog/gemini-api-key --query 'Parameters[0].Type'` shows `"SecureString"`.
 
-`ThrottlingException: Too many tokens per day` on the very first call means Bedrock's quota for the model is applied at 0 on your account. That is common for new accounts and for Free plan accounts. It's not caused by your request, and you can't raise it yourself.
+SecureString uses the AWS managed `aws/ssm` KMS key, which is free. The stack doesn't create the parameter, because CloudFormation can't create SecureStrings. It only grants `ssm:GetParameter` on it to the three functions that call the model.
 
-1. Check **Service Quotas → Amazon Bedrock** (us-east-2). Search "Nova 2 Lite" and compare the *Applied* value of the cross-region tokens-per-day quota with the *AWS default*.
-2. Free plan accounts: consider upgrading to the Paid plan (**Billing → Free plan → Upgrade**); remaining credits carry over. Don't join an AWS Organization to do it, which expires the credits.
-3. Open a case in **Support Center** asking for the default Bedrock quotas for `us.amazon.nova-2-lite-v1:0` in us-east-2.
-
-Nothing else is blocked meanwhile: the stack deploys with `ModelProvider=mock` (the default), and switching to Bedrock later is one parameter.
+**Free tier terms.** On the free tier, Google may use prompts and responses (including photos) to improve its products, and human reviewers may read them. That's why the public demo only holds generated sample data. Enabling billing on the Google Cloud project moves the key to paid-tier terms, where prompts aren't used this way. Free-tier limits are per model and per project, and small (`gemini-3.8-flash` allowed only 20 requests a day on this project, one reason the default is Flash-Lite). See https://aistudio.google.com/rate-limit.
 
 ## Why it's set up this way (interview notes)
 
 - **Two-layer deploy permissions.** The human user can only drive CloudFormation and pass it one role. The execution role can only touch resources whose names start with the stack name `bitelog-`, and the only managed policy it can attach to a role is `AWSLambdaBasicExecutionRole`. Within that name scope it allows whole services (`dynamodb:*`, `s3:*`, `logs:*`), because CloudFormation reads back many settings after creating a resource and those lists change over time. An explicit `Deny` keeps the artifact bucket read-only even though its name also starts with `bitelog-`. **Known gap:** it can still write inline policies on `bitelog-*` roles. The next step would be an IAM permissions boundary on every function role.
 - **Cognito and API Gateway** IDs are generated, so those statements can't be scoped by name. That is noted in the statement `Sid`s.
 - **Alternative to access keys.** IAM Identity Center (`aws configure sso`) issues short-lived credentials instead of a long-lived key, which is what I'd use for a team. CI will use GitHub OIDC with no stored keys at all (design doc §11).
-- **Model:** `us.amazon.nova-2-lite-v1:0` is a US cross-region inference profile. Bedrock can route requests to other US regions for capacity, which is why the Lambda's IAM policy lists the foundation model in any region (`arn:aws:bedrock:*::foundation-model/...`) as well as the profile. Nova (v1) Lite reached end of life on 2026-09-30, so Nova 2 Lite replaces it. The model ID is a config value.
+- **Model:** the plan was Amazon Nova 2 Lite on Bedrock, but the account's Bedrock quota was 0, so the app calls Google Gemini over HTTPS instead. There's no AWS permission for the model itself. The secret is the API key, kept as an SSM SecureString and read at run time by only the three functions that need it, rather than stored in an environment variable. The model ID is a config value.

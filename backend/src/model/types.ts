@@ -1,11 +1,19 @@
-// The model interface the chat loop depends on. It mirrors the shape of the
-// Bedrock Converse API (messages of content blocks, tool use, tool results), so
-// the Bedrock adapter is thin and another provider would be one more adapter.
+// The model interface the chat loop depends on: messages of content blocks,
+// tool use and tool results. It is provider-neutral; src/model/gemini.ts maps
+// it to the Gemini API and src/model/mock.ts fakes it for free.
 
 export type ContentBlock =
   | { text: string }
   | { image: { format: 'jpeg'; bytes: Uint8Array } }
-  | { toolUse: { toolUseId: string; name: string; input: unknown } }
+  | {
+      toolUse: {
+        toolUseId: string;
+        name: string;
+        input: unknown;
+        /** Opaque provider data that must be sent back unchanged (Gemini's thought signature). Never leaves the backend. */
+        signature?: string;
+      };
+    }
   | { toolResult: { toolUseId: string; content: unknown; isError?: boolean } };
 
 export type Message = { role: 'user' | 'assistant'; content: ContentBlock[] };
@@ -36,4 +44,6 @@ export interface ModelClient {
 }
 
 /** Thrown by adapters when the provider is throttling or out of quota. */
-export class ModelBusyError extends Error {}
+export class ModelBusyError extends Error {
+  override name = 'ModelBusyError';
+}

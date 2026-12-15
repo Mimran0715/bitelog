@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 BiteLog is an AI food journal (log meals by text or photo, daily check-ins on skin, sleep and energy, insights linking food to outcomes). It is a learning and portfolio project that demonstrates AWS skills, so keep solutions simple, cheap and easy to explain.
 
 - **Frontend (repo root):** Next.js 14 App Router on Vercel. Sign-in uses Cognito through Amplify Auth. The data comes from the backend API. NextAuth, Postgres and the localStorage journal were removed in Phase 3.
-- **Backend (`backend/`):** AWS SAM, Lambda, HTTP API, DynamoDB, S3, Cognito and Bedrock. See the section below and `backend/README.md`.
+- **Backend (`backend/`):** AWS SAM, Lambda, HTTP API, DynamoDB, S3, Cognito and SSM. The AI is Google Gemini (`@google/genai`), which replaced Bedrock in December 2026. See the section below and `backend/README.md`.
 - **Docs:** the root `README.md` is a short intro. The full overview (architecture, decisions, setup) is `docs/overview.md`.
 - `BiteLog Design Doc.md` is the original design. Its section 0 lists where the build differs from it.
 - Phases: 0 inspect, 1 AWS setup, 2 backend, 3 frontend, 4 scheduled AI summaries (EventBridge Scheduler). All built.
@@ -24,7 +24,7 @@ npm is the package manager (`package-lock.json`). Keep it the only lockfile: Ver
 
 Docker: `Dockerfile` runs `next dev` on 0.0.0.0:3000. `docker-compose.yaml` is empty.
 
-Environment (see `.env.example`): only `NEXT_PUBLIC_*` values, all public: the API URLs and the Cognito pool and client ids from the stack outputs. If the Cognito ids are empty, the app runs in **local mode**: it calls the backend dev server on `:4000` and fakes sign-in. Run `cd backend && npm run dev` alongside `npm run dev`.
+Environment (see `.env.example`): `NEXT_PUBLIC_*` values, all public: the API URLs and the Cognito pool and client ids from the stack outputs. The one secret is `GEMINI_API_KEY`, read only by the backend dev server; never prefix it with `NEXT_PUBLIC_` or add it to Vercel. If the Cognito ids are empty, the app runs in **local mode**: it calls the backend dev server on `:4000` and fakes sign-in. Run `cd backend && npm run dev` alongside `npm run dev`.
 
 ## Architecture (frontend)
 
@@ -60,7 +60,7 @@ npm run deploy   # sam build + sam deploy (asks to confirm the change set). Ask 
 ```
 
 - `template.yaml` is the source of truth for routes, IAM, limits (parameters) and resources. Keep a comment on every resource, because the user walks through it in interviews.
-- Handlers are thin (`src/handlers/*`). The chat loop is `src/chat/run.ts`, tools are `src/chat/tools.ts`, and the model sits behind `src/model/types.ts` (`MODEL_PROVIDER=mock|bedrock`).
+- Handlers are thin (`src/handlers/*`). The chat loop is `src/chat/run.ts`, tools are `src/chat/tools.ts`, and the model sits behind `src/model/types.ts` (`MODEL_PROVIDER=mock|gemini`). The Gemini key comes from SSM (`src/lib/secrets.ts`), or from `GEMINI_API_KEY` in the root `.env.local` locally. The free tier allows about 20 requests a day per model, so test with the mock first.
 - `src/shared/*` (schemas, stats, time, tags) must stay free of Node and AWS imports, because the Next app imports it.
 - Every tool only reads. `log_entry` returns a draft, and the browser saves it with `POST /food-entries`.
 - Scheduled summaries: `src/handlers/summaries-job.ts` (invoked by two `ScheduleV2` events, not an API route) calls `src/summaries/run.ts` per user. The users come from Cognito (`src/lib/users.ts`). Stats come from `summarize()`, and the model only phrases them; a model call with no tools means plain text (the mock model uses `src/summaries/template.ts`, which is also the fallback).
