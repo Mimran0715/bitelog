@@ -13,7 +13,7 @@ Description: >
 Parameters:
   AllowedOrigins:
     Type: CommaDelimitedList
-    Default: http://localhost:3000
+    Default: http://localhost:3000, https://bitelog-beta.vercel.app
     Description: Browser origins allowed by CORS (add your Vercel URL).
   ModelProvider:
     Type: String

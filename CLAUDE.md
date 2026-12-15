@@ -72,4 +72,4 @@ npm run deploy   # sam build + sam deploy (asks to confirm the change set). Ask 
 - `index.js` is gitignored. It once held a knex snippet with hard-coded credentials for an RDS database that has since been deleted, and it was removed from git history. Never commit connection strings or keys: keep them in `.env.local` or an AWS CLI profile.
 - Never commit the AWS account id. `docs/iam/*.json` keep the `ACCOUNT_ID` placeholder, so check the diff before committing.
 - `next dev` and `next build` share `.next/`. Don't run a production build while the user's dev server is running, and restart the dev server after deleting `.next/`.
-- The private API's CORS only allows origins in the `AllowedOrigins` stack parameter (default `http://localhost:3000`). Add the Vercel URL when deploying the frontend.
+- The private API's CORS only allows origins in the `AllowedOrigins` stack parameter (default: `http://localhost:3000` and the production Vercel URL, `https://bitelog-beta.vercel.app`). Vercel preview URLs are not allowed.
