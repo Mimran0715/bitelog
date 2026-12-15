@@ -38,3 +38,7 @@ yarn-error.log*
 
 # stray local scripts that held credentials; never commit
 /index.js
+
+# AWS SAM build output and local overrides
+.aws-sam/
+samconfig.local.toml

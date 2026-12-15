@@ -1,0 +1,99 @@
+# AWS setup (one-time, by hand)
+
+You do these steps in the console and your own terminal. Nothing here is run by scripts or by Claude.
+Region for everything: **us-east-1 (N. Virginia)**.
+
+Two rules apply throughout:
+- Access keys live only in `~/.aws/credentials`. Never put them in chat, in the repo, or in `.env` files.
+- Replace `ACCOUNT_ID` in the policy files with your 12-digit account ID (top-right menu in the console).
+
+## 0. Tools on your laptop
+
+- AWS CLI v2: `brew install awscli`
+- AWS SAM CLI: `brew install aws-sam-cli`
+- Node.js 22, which matches the Lambda runtime `nodejs22.x`.
+- Docker is **not** required. SAM builds the TypeScript with esbuild, and the local API runs in plain Node.
+
+## 1. Lock down the root user
+
+1. Sign in as root, open **IAM → Security credentials**, and add an MFA device (an authenticator app is fine).
+2. If the root user has any access keys, delete them.
+3. From here on, don't use root except for billing settings.
+
+## 2. Budget alerts (do this before anything that can cost money)
+
+1. Go to **Billing and Cost Management → Budgets → Create budget → Customize → Cost budget**.
+2. Name it `bitelog-monthly`, with a monthly period and a budgeted amount of **$25**.
+3. Under **Advanced options**, make sure **Credits** is **unchecked**. Otherwise your credits cancel out the spend and the alert never fires.
+4. Add the alerts, each sent to your email:
+   - Actual cost > **40%** ($10)
+   - Actual cost > **100%** ($25)
+   - Forecasted cost > **100%**
+5. Optional and free: **Cost Anomaly Detection → Create monitor (AWS services)** with an email subscription.
+
+If your account is on the AWS **Free plan** (accounts created after July 2025 that use credits), check **Billing → Free tier** for its end date. Free-plan accounts close when the plan expires unless you upgrade them to a paid plan. Your credits carry over when you upgrade.
+
+## 3. Bucket for deploy artifacts
+
+SAM uploads the packaged Lambda code here before CloudFormation deploys it.
+
+1. **S3 → Create bucket**. Name it `bitelog-sam-artifacts-ACCOUNT_ID`, in us-east-1.
+2. Keep **Block all public access** on. Encryption: SSE-S3 (the default).
+
+## 4. CloudFormation execution role
+
+This role is what actually creates the Lambdas, the table, the API and so on. Your deploy user can't create those resources directly; it can only ask CloudFormation to do it with this role.
+
+1. **IAM → Roles → Create role**. Trusted entity: **AWS service → CloudFormation**.
+2. Skip the managed policies and name the role `cfn-exec-bitelog`.
+3. Open the role, choose **Add permissions → Create inline policy → JSON**, and paste in `docs/iam/cfn-exec-policy.json` with `ACCOUNT_ID` filled in. Name it `bitelog-stack-resources`.
+
+## 5. Deploy user with MFA
+
+1. **IAM → Policies → Create policy → JSON**. Paste in `docs/iam/deployer-policy.json` with `ACCOUNT_ID` filled in, and name it `BiteLogDeployer`.
+2. **IAM → Users → Create user**, named `bitelog-deployer`:
+   - Enable console access with a password. This lets you look at resources; you can skip it if you only use the CLI.
+   - Attach `BiteLogDeployer` directly. If you also want to browse the console, add `ReadOnlyAccess`.
+3. Open the user. Under **Security credentials**, assign an MFA device.
+4. Under **Create access key**, choose **Command Line Interface (CLI)**. Copy the key into the next step only. Don't save it anywhere else.
+
+## 6. CLI profile
+
+```bash
+aws configure --profile bitelog
+# Access key ID / Secret: paste here (this writes ~/.aws/credentials)
+# Default region: us-east-1
+# Output format: json
+
+aws sts get-caller-identity --profile bitelog   # should show user/bitelog-deployer
+```
+
+All project commands will use `--profile bitelog`, or `export AWS_PROFILE=bitelog` in your shell.
+
+## 7. Confirm Bedrock access to Nova 2 Lite
+
+Since late 2025, Bedrock turns on Amazon's serverless models (including Nova) by default in commercial regions, so there is no model access form to submit. Check that the inference profile is there:
+
+```bash
+aws bedrock get-inference-profile --profile bitelog --region us-east-1 \
+  --inference-profile-identifier us.amazon.nova-2-lite-v1:0 --query status
+# "ACTIVE"
+```
+
+Optional smoke test. It's one real call and costs a fraction of a cent:
+
+```bash
+aws bedrock-runtime converse --profile bitelog --region us-east-1 \
+  --model-id us.amazon.nova-2-lite-v1:0 \
+  --messages '[{"role":"user","content":[{"text":"Reply with the word ok."}]}]' \
+  --inference-config maxTokens=10 --query 'output.message.content[0].text'
+```
+
+An `AccessDeniedException` here usually means a placeholder `ACCOUNT_ID` is left in the policy.
+
+## Why it's set up this way (interview notes)
+
+- **Two-layer deploy permissions.** The human user can only drive CloudFormation and pass it one role. The execution role can only touch resources whose names start with the stack name `bitelog-`, and the only managed policy it can attach to a role is `AWSLambdaBasicExecutionRole`. **Known gap:** it can still write inline policies on `bitelog-*` roles. The next step would be an IAM permissions boundary on every function role.
+- **Cognito and API Gateway** IDs are generated, so those statements can't be scoped by name. That is noted in the statement `Sid`s.
+- **Alternative to access keys.** IAM Identity Center (`aws configure sso`) issues short-lived credentials instead of a long-lived key, which is what I'd use for a team. CI will use GitHub OIDC with no stored keys at all (design doc §11).
+- **Model:** `us.amazon.nova-2-lite-v1:0` is a US cross-region inference profile. Bedrock can route requests to other US regions for capacity, which is why the Lambda's IAM policy lists the foundation model in any region (`arn:aws:bedrock:*::foundation-model/...`) as well as the profile. Nova (v1) Lite reached end of life on 2026-09-30, so Nova 2 Lite replaces it. The model ID is a config value.
