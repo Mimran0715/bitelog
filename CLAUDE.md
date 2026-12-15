@@ -8,6 +8,7 @@ BiteLog is an AI food journal (log meals by text or photo, daily check-ins on sk
 
 - **Frontend (repo root):** Next.js 14 App Router on Vercel. Sign-in uses Cognito through Amplify Auth. The data comes from the backend API. NextAuth, Postgres and the localStorage journal were removed in Phase 3.
 - **Backend (`backend/`):** AWS SAM, Lambda, HTTP API, DynamoDB, S3, Cognito and Bedrock. See the section below and `backend/README.md`.
+- **Docs:** the root `README.md` is a short intro. The full overview (architecture, decisions, setup) is `docs/overview.md`.
 - `BiteLog Design Doc.md` is the original design. Its section 0 lists where the build differs from it.
 - Phases: 0 inspect, 1 AWS setup, 2 backend, 3 frontend, 4 scheduled AI summaries (EventBridge Scheduler). All built.
 

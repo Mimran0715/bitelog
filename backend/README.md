@@ -1,6 +1,6 @@
 # BiteLog backend
 
-A serverless API on AWS, defined in [`template.yaml`](./template.yaml) (AWS SAM). TypeScript Lambdas on Node.js 22. See the [architecture overview](../README.md#architecture) for how the pieces fit together.
+A serverless API on AWS, defined in [`template.yaml`](./template.yaml) (AWS SAM). TypeScript Lambdas on Node.js 22. See the [architecture overview](../docs/overview.md#architecture) for how the pieces fit together.
 
 ```
 src/
