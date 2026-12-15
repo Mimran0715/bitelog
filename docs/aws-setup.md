@@ -1,7 +1,7 @@
 # AWS setup (one-time, by hand)
 
 You do these steps in the console and your own terminal. Nothing here is run by scripts or by Claude.
-Region for everything: **us-east-1 (N. Virginia)**.
+Region for everything: **us-east-2 (Ohio)**.
 
 Two rules apply throughout:
 - Access keys live only in `~/.aws/credentials`. Never put them in chat, in the repo, or in `.env` files.
@@ -37,7 +37,7 @@ If your account is on the AWS **Free plan** (accounts created after July 2025 th
 
 SAM uploads the packaged Lambda code here before CloudFormation deploys it.
 
-1. **S3 → Create bucket**. Name it `bitelog-sam-artifacts-ACCOUNT_ID`, in us-east-1.
+1. **S3 → Create bucket** in us-east-2, choosing the **account regional namespace**. Enter the prefix `bitelog-sam-artifacts`; the console appends `-ACCOUNT_ID-us-east-2-an`. No other account can create a bucket with that suffix, so the name can't be squatted. The bucket must be in the same region as the stack, because Lambda only loads code from a bucket in its own region.
 2. Keep **Block all public access** on. Encryption: SSE-S3 (the default).
 
 ## 4. CloudFormation execution role
@@ -62,7 +62,7 @@ This role is what actually creates the Lambdas, the table, the API and so on. Yo
 ```bash
 aws configure --profile bitelog
 # Access key ID / Secret: paste here (this writes ~/.aws/credentials)
-# Default region: us-east-1
+# Default region: us-east-2
 # Output format: json
 
 aws sts get-caller-identity --profile bitelog   # should show user/bitelog-deployer
@@ -75,7 +75,7 @@ All project commands will use `--profile bitelog`, or `export AWS_PROFILE=bitelo
 Since late 2025, Bedrock turns on Amazon's serverless models (including Nova) by default in commercial regions, so there is no model access form to submit. Check that the inference profile is there:
 
 ```bash
-aws bedrock get-inference-profile --profile bitelog --region us-east-1 \
+aws bedrock get-inference-profile --profile bitelog --region us-east-2 \
   --inference-profile-identifier us.amazon.nova-2-lite-v1:0 --query status
 # "ACTIVE"
 ```
@@ -83,7 +83,7 @@ aws bedrock get-inference-profile --profile bitelog --region us-east-1 \
 Optional smoke test. It's one real call and costs a fraction of a cent:
 
 ```bash
-aws bedrock-runtime converse --profile bitelog --region us-east-1 \
+aws bedrock-runtime converse --profile bitelog --region us-east-2 \
   --model-id us.amazon.nova-2-lite-v1:0 \
   --messages '[{"role":"user","content":[{"text":"Reply with the word ok."}]}]' \
   --inference-config maxTokens=10 --query 'output.message.content[0].text'

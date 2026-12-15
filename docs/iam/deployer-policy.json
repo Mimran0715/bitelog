@@ -18,13 +18,13 @@
         "cloudformation:GetTemplateSummary",
         "cloudformation:DeleteStack"
       ],
-      "Resource": "arn:aws:cloudformation:us-east-1:ACCOUNT_ID:stack/bitelog-*/*"
+      "Resource": "arn:aws:cloudformation:us-east-2:ACCOUNT_ID:stack/bitelog-*/*"
     },
     {
       "Sid": "UseTheSamTransform",
       "Effect": "Allow",
       "Action": "cloudformation:CreateChangeSet",
-      "Resource": "arn:aws:cloudformation:us-east-1:aws:transform/Serverless-2016-10-31"
+      "Resource": "arn:aws:cloudformation:us-east-2:aws:transform/Serverless-2016-10-31"
     },
     {
       "Sid": "ValidateAndListTemplates",
@@ -44,8 +44,8 @@
       "Effect": "Allow",
       "Action": ["s3:PutObject", "s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
       "Resource": [
-        "arn:aws:s3:::bitelog-sam-artifacts-ACCOUNT_ID",
-        "arn:aws:s3:::bitelog-sam-artifacts-ACCOUNT_ID/*"
+        "arn:aws:s3:::bitelog-sam-artifacts-ACCOUNT_ID-us-east-2-an",
+        "arn:aws:s3:::bitelog-sam-artifacts-ACCOUNT_ID-us-east-2-an/*"
       ]
     },
     {
@@ -65,7 +65,7 @@
       "Sid": "RunTheSeedScript",
       "Effect": "Allow",
       "Action": ["dynamodb:PutItem", "dynamodb:BatchWriteItem", "dynamodb:Query", "dynamodb:DescribeTable"],
-      "Resource": "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/bitelog-*"
+      "Resource": "arn:aws:dynamodb:us-east-2:ACCOUNT_ID:table/bitelog-*"
     },
     {
       "Sid": "CreateTheOneAppUser",
@@ -95,7 +95,7 @@
       "Effect": "Allow",
       "Action": "bedrock:InvokeModel",
       "Resource": [
-        "arn:aws:bedrock:us-east-1:ACCOUNT_ID:inference-profile/us.amazon.nova-2-lite-v1:0",
+        "arn:aws:bedrock:us-east-2:ACCOUNT_ID:inference-profile/us.amazon.nova-2-lite-v1:0",
         "arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0"
       ]
     }
