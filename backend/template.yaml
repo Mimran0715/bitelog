@@ -1,0 +1,589 @@
+AWSTemplateFormatVersion: '2010-09-09'
+# The SAM transform expands the short AWS::Serverless::* resources below into
+# plain CloudFormation (Lambda functions, IAM roles, API Gateway routes...).
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  BiteLog backend. Two HTTP APIs (private + public demo), seven small Lambda
+  functions, one DynamoDB table, a private S3 bucket for photos, and a Cognito
+  user pool. No VPC, NAT gateway or always-on servers, so idle cost is ~$0.
+
+# Settings you can change per deploy without touching code:
+#   npm run deploy -- --parameter-overrides ModelProvider=bedrock DemoDailyModelCalls=50
+Parameters:
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    Default: http://localhost:3000
+    Description: Browser origins allowed by CORS (add your Vercel URL).
+  ModelProvider:
+    Type: String
+    AllowedValues: [mock, bedrock]
+    Default: mock
+    Description: mock = keyword rules, no AI cost. bedrock = Amazon Nova via Bedrock.
+  ModelId:
+    Type: String
+    Default: us.amazon.nova-2-lite-v1:0
+    Description: Bedrock model or inference profile id used by the chat functions.
+  BaseModelId:
+    Type: String
+    Default: amazon.nova-2-lite-v1:0
+    Description: Foundation model behind ModelId (needed for the IAM policy).
+  MaxTokens:
+    Type: Number
+    Default: 600
+  DemoMaxTokens:
+    Type: Number
+    Default: 300
+  HistoryTurns:
+    Type: Number
+    Default: 8
+  DemoHistoryTurns:
+    Type: Number
+    Default: 4
+  UserDailyModelCalls:
+    Type: Number
+    Default: 200
+    Description: Model calls per signed-in user per UTC day.
+  DemoDailyModelCalls:
+    Type: Number
+    Default: 100
+    Description: Model calls per UTC day shared by ALL demo visitors (the cost ceiling for the public demo).
+  ApiRateLimit:
+    Type: Number
+    Default: 5
+    Description: Steady requests/second allowed on the private API.
+  ApiBurstLimit:
+    Type: Number
+    Default: 10
+  DemoRateLimit:
+    Type: Number
+    Default: 1
+    Description: Steady requests/second allowed on the public demo API.
+  DemoBurstLimit:
+    Type: Number
+    Default: 3
+  MaxUploadBytes:
+    Type: Number
+    Default: 2000000
+    Description: Largest photo accepted (after the browser resizes it to ~1024px JPEG).
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+
+# Settings every function shares.
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64] # Graviton: ~20% cheaper per ms than x86
+    MemorySize: 256
+    Timeout: 10
+    LoggingConfig:
+      LogFormat: JSON # structured logs, queryable in CloudWatch Logs Insights
+    Environment:
+      Variables:
+        DATA_STORE: dynamodb
+        TABLE_NAME: !Ref Table
+        PHOTO_STORE: s3
+        PHOTO_BUCKET: !Ref PhotoBucket
+        MAX_UPLOAD_BYTES: !Ref MaxUploadBytes
+        MODEL_PROVIDER: !Ref ModelProvider
+        MODEL_ID: !Ref ModelId
+        MAX_TOKENS: !Ref MaxTokens
+        HISTORY_TURNS: !Ref HistoryTurns
+        USER_DAILY_MODEL_CALLS: !Ref UserDailyModelCalls
+        DEMO_MAX_TOKENS: !Ref DemoMaxTokens
+        DEMO_HISTORY_TURNS: !Ref DemoHistoryTurns
+        DEMO_DAILY_MODEL_CALLS: !Ref DemoDailyModelCalls
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  # ---------------------------------------------------------------- Auth
+  # Cognito user pool: owns passwords and issues the JWTs that API Gateway
+  # checks. Invite-only: nobody can sign themselves up; an admin creates
+  # accounts with `aws cognito-idp admin-create-user`.
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-users
+      UserPoolTier: LITE # basic sign-in features; free for up to 10,000 monthly active users
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+
+  # The app client the Next.js frontend signs in with. No client secret
+  # (a browser can't keep one). SRP sign-in never sends the password itself.
+  # ADMIN_USER_PASSWORD_AUTH can only be called with IAM credentials
+  # (cognito-idp:AdminInitiateAuth), so you can get a test token from the CLI;
+  # browsers can't use it.
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub ${AWS::StackName}-web
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH, ALLOW_ADMIN_USER_PASSWORD_AUTH]
+      PreventUserExistenceErrors: ENABLED # don't reveal which emails have accounts
+      EnableTokenRevocation: true
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+
+  # ---------------------------------------------------------------- Data
+  # One DynamoDB table for everything (single-table design). Keys:
+  #   PK=USER#<sub>  SK=ENTRY#<utc>-<rand> | CHECKIN#<date> | GOAL#<id>
+  #   PK=USAGE#...   SK=DAY#<date>   (model-call counters, auto-deleted by TTL)
+  # On-demand billing: pay per request, nothing when idle.
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true # restore to any second in the last 35 days; cents at this data size
+
+  # Private bucket for meal photos. Browsers upload with presigned URLs, so
+  # the bucket is never public. Keys are uploads/<user sub>/<uuid>.jpg.
+  PhotoBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced # ACLs disabled; access is only via IAM
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256 # SSE-S3: encrypted at rest, no KMS cost
+      CorsConfiguration: # lets the browser PUT directly to a presigned URL
+        CorsRules:
+          - AllowedMethods: [PUT, GET]
+            AllowedOrigins: !Ref AllowedOrigins
+            AllowedHeaders: [content-type]
+            MaxAge: 3000
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldPhotos
+            Status: Enabled
+            Prefix: uploads/
+            ExpirationInDays: 365
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  # Refuse any request to the bucket that isn't over HTTPS.
+  PhotoBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PhotoBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt PhotoBucket.Arn
+              - !Sub ${PhotoBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+  # ---------------------------------------------------------------- APIs
+  # Private API: every route requires a valid Cognito JWT. API Gateway checks
+  # the signature, issuer, audience and expiry before any Lambda runs, so a
+  # bad token costs nothing.
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Auth:
+        DefaultAuthorizer: CognitoJwt
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref UserPoolClient]
+      CorsConfiguration:
+        AllowOrigins: !Ref AllowedOrigins
+        AllowHeaders: [authorization, content-type]
+        AllowMethods: [GET, POST, PUT, DELETE, OPTIONS]
+        MaxAge: 600
+      DefaultRouteSettings: # throttling: requests beyond this get HTTP 429
+        ThrottlingRateLimit: !Ref ApiRateLimit
+        ThrottlingBurstLimit: !Ref ApiBurstLimit
+
+  # Public demo API: no authorizer at all, and its own, much lower throttle.
+  # Keeping it separate means a demo route can never be added to the private
+  # API without auth by accident, and demo traffic can't eat the real API's limit.
+  DemoApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: !Ref AllowedOrigins
+        AllowHeaders: [content-type]
+        AllowMethods: [GET, POST, OPTIONS]
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingRateLimit: !Ref DemoRateLimit
+        ThrottlingBurstLimit: !Ref DemoBurstLimit
+
+  # ---------------------------------------------------------------- Functions
+  # One function per area. Each gets an IAM role with only the actions it
+  # uses. The DynamoDB statements use the dynamodb:LeadingKeys condition to
+  # limit which partition keys a function can touch.
+
+  # POST /chat: model + tools for the signed-in user.
+  ChatFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/chat.ts]
+    Properties:
+      CodeUri: .
+      Handler: chat.handler
+      Timeout: 29 # up to 3 model calls; API Gateway's own limit is 30s
+      MemorySize: 512
+      LoggingConfig:
+        LogGroup: !Ref ChatLogs
+      Events:
+        Chat:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /chat }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: ReadUserDataForTools
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USER#*']
+            - Sid: CountModelCalls
+              Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USAGE#user#*']
+            - Sid: ReadUploadedPhotos # read only; this function can't write or delete photos
+              Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub ${PhotoBucket.Arn}/uploads/*
+            - Sid: CallTheModel
+              Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}
+                # A cross-region profile may run the model in any US region.
+                - !Sub arn:aws:bedrock:*::foundation-model/${BaseModelId}
+
+  # POST /demo/chat: same chat loop on the sample data, tighter limits, no photos.
+  DemoChatFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/demo-chat.ts]
+    Properties:
+      CodeUri: .
+      Handler: demo-chat.handler
+      Timeout: 20
+      MemorySize: 512
+      LoggingConfig:
+        LogGroup: !Ref DemoChatLogs
+      Events:
+        DemoChat:
+          Type: HttpApi
+          Properties: { ApiId: !Ref DemoApi, Method: POST, Path: /demo/chat }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: ReadOnlyTheDemoPartition
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringEquals:
+                  dynamodb:LeadingKeys: ['USER#demo']
+            - Sid: CountDemoModelCalls
+              Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringEquals:
+                  dynamodb:LeadingKeys: ['USAGE#demo']
+            - Sid: CallTheModel
+              Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}
+                - !Sub arn:aws:bedrock:*::foundation-model/${BaseModelId}
+
+  # GET/POST /food-entries, DELETE /food-entries/{id}
+  EntriesFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/entries.ts]
+    Properties:
+      CodeUri: .
+      Handler: entries.handler
+      LoggingConfig:
+        LogGroup: !Ref EntriesLogs
+      Events:
+        List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /food-entries } }
+        Create: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /food-entries } }
+        Delete: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/food-entries/{id}' } }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: UserEntries
+              Effect: Allow
+              Action: [dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USER#*']
+            - Sid: SignPhotoViewUrls # presigned GET URLs are signed with this role
+              Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub ${PhotoBucket.Arn}/uploads/*
+
+  # POST /food-entries/photo-upload-url: returns a presigned S3 PUT URL.
+  UploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/upload-url.ts]
+    Properties:
+      CodeUri: .
+      Handler: upload-url.handler
+      LoggingConfig:
+        LogGroup: !Ref UploadUrlLogs
+      Events:
+        UploadUrl:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /food-entries/photo-upload-url }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: SignPhotoUploads # the only function that can write to the bucket
+              Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub ${PhotoBucket.Arn}/uploads/*
+
+  # GET/POST /check-ins
+  CheckInsFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/check-ins.ts]
+    Properties:
+      CodeUri: .
+      Handler: check-ins.handler
+      LoggingConfig:
+        LogGroup: !Ref CheckInsLogs
+      Events:
+        List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /check-ins } }
+        Save: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /check-ins } }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: UserCheckIns
+              Effect: Allow
+              Action: [dynamodb:Query, dynamodb:PutItem]
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USER#*']
+
+  # GET/POST /goals, PUT/DELETE /goals/{id}
+  GoalsFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/goals.ts]
+    Properties:
+      CodeUri: .
+      Handler: goals.handler
+      LoggingConfig:
+        LogGroup: !Ref GoalsLogs
+      Events:
+        List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /goals } }
+        Create: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /goals } }
+        Update: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: PUT, Path: '/goals/{id}' } }
+        Delete: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/goals/{id}' } }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: UserGoals
+              Effect: Allow
+              Action: [dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['USER#*']
+
+  # GET /demo/food-entries, /demo/check-ins, /demo/goals: the public sample journal.
+  DemoDataFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Target: es2022
+        Minify: true
+        Sourcemap: true
+        # Some AWS SDK code calls require(); give the ES module bundle one.
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+        EntryPoints: [src/handlers/demo-data.ts]
+    Properties:
+      CodeUri: .
+      Handler: demo-data.handler
+      LoggingConfig:
+        LogGroup: !Ref DemoDataLogs
+      Events:
+        Entries: { Type: HttpApi, Properties: { ApiId: !Ref DemoApi, Method: GET, Path: /demo/food-entries } }
+        CheckIns: { Type: HttpApi, Properties: { ApiId: !Ref DemoApi, Method: GET, Path: /demo/check-ins } }
+        Goals: { Type: HttpApi, Properties: { ApiId: !Ref DemoApi, Method: GET, Path: /demo/goals } }
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: ReadOnlyTheDemoPartition # cannot read real users or write anything
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt Table.Arn
+              Condition:
+                ForAllValues:StringEquals:
+                  dynamodb:LeadingKeys: ['USER#demo']
+
+  # ---------------------------------------------------------------- Logs
+  # Explicit log groups so logs expire (Lambda's default keeps them forever).
+  ChatLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/chat', RetentionInDays: !Ref LogRetentionDays }
+  DemoChatLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/demo-chat', RetentionInDays: !Ref LogRetentionDays }
+  EntriesLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/entries', RetentionInDays: !Ref LogRetentionDays }
+  UploadUrlLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/upload-url', RetentionInDays: !Ref LogRetentionDays }
+  CheckInsLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/check-ins', RetentionInDays: !Ref LogRetentionDays }
+  GoalsLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/goals', RetentionInDays: !Ref LogRetentionDays }
+  DemoDataLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}/demo-data', RetentionInDays: !Ref LogRetentionDays }
+
+# Values the frontend and the seed script need after a deploy:
+#   sam list stack-outputs --stack-name bitelog-dev --profile bitelog
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
+  DemoApiUrl:
+    Value: !Sub https://${DemoApi}.execute-api.${AWS::Region}.amazonaws.com
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  TableName:
+    Value: !Ref Table
+  PhotoBucketName:
+    Value: !Ref PhotoBucket
+  Region:
+    Value: !Ref AWS::Region

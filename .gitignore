@@ -42,3 +42,9 @@ yarn-error.log*
 # AWS SAM build output and local overrides
 .aws-sam/
 samconfig.local.toml
+
+# backend dependencies
+/backend/node_modules
+
+# TypeScript incremental build cache
+*.tsbuildinfo

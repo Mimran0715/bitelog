@@ -1,0 +1,19 @@
+# SAM CLI defaults. Account-specific values (artifact bucket, execution role)
+# are filled in at run time by scripts/deploy.sh, so no account id is committed.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "bitelog-dev"
+region = "us-east-2"
+profile = "bitelog"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.deploy.parameters]
+s3_prefix = "bitelog-dev"
+capabilities = "CAPABILITY_IAM"
+# Show the change set and wait for "y" before changing anything.
+confirm_changeset = true
+fail_on_empty_changeset = false

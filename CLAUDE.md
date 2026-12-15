@@ -59,6 +59,25 @@ Environment (see `.env.example`): `POSTGRES_URL` (the code adds `sslmode=require
   - `coral`, `lavender`, `honey`: the skin, sleep and energy metric colors.
   - Use these rather than Tailwind's `stone`, `gray`, `white` or `emerald`.
 
+## Backend (`backend/`)
+
+AWS SAM app, separate npm package (`cd backend && npm install`). Phase 2 of the AWS plan is built; the frontend doesn't call it yet.
+
+```bash
+npm test         # vitest, offline (in-memory repo + mock model)
+npm run dev      # local API on :4000 running the real handlers, in-memory data, mock model
+npm run typecheck
+npm run deploy   # sam build + sam deploy (asks to confirm the change set). Ask the user before running it.
+```
+
+- `template.yaml` is the source of truth for routes, IAM, limits (parameters) and resources. Keep a comment on every resource, because the user walks through it in interviews.
+- Handlers are thin (`src/handlers/*`). The chat loop is `src/chat/run.ts`, tools are `src/chat/tools.ts`, and the model sits behind `src/model/types.ts` (`MODEL_PROVIDER=mock|bedrock`).
+- `src/shared/*` (schemas, stats, time, tags) must stay free of Node and AWS imports; the Next app will import it.
+- Every tool only reads. `log_entry` returns a draft, and the browser saves it with `POST /food-entries`.
+- The root `tsconfig.json` excludes `backend/`, so `next build` doesn't type-check it.
+- `esbuild` is a regular dependency because `sam build` installs only production dependencies. The ESM bundles need the `createRequire` banner in each function's `BuildProperties`.
+- Region us-east-2, stack `bitelog-dev`, CLI profile `bitelog`. The account id is never committed: `scripts/deploy.sh` looks it up at run time.
+
 ## Gotchas
 
 - `index.js` is gitignored. It once held a knex snippet with hard-coded credentials for an RDS database that has since been deleted, and it was removed from git history. Never commit connection strings or keys: keep them in `.env.local` or an AWS CLI profile.

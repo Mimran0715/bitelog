@@ -75,7 +75,8 @@
         "cognito-idp:DescribeUserPool",
         "cognito-idp:AdminCreateUser",
         "cognito-idp:AdminSetUserPassword",
-        "cognito-idp:AdminGetUser"
+        "cognito-idp:AdminGetUser",
+        "cognito-idp:AdminInitiateAuth"
       ],
       "Resource": "*"
     },

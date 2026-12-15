@@ -2,16 +2,16 @@
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "ExpandTheSamTemplateWhileDeployingWithThisRole",
+      "Effect": "Allow",
+      "Action": "cloudformation:CreateChangeSet",
+      "Resource": "arn:aws:cloudformation:us-east-2:aws:transform/Serverless-2016-10-31"
+    },
+    {
       "Sid": "LambdaFunctionsNamedForTheStack",
       "Effect": "Allow",
       "Action": "lambda:*",
       "Resource": "arn:aws:lambda:us-east-2:ACCOUNT_ID:function:bitelog-*"
-    },
-    {
-      "Sid": "ReadPackagedCode",
-      "Effect": "Allow",
-      "Action": "s3:GetObject",
-      "Resource": "arn:aws:s3:::bitelog-sam-artifacts-ACCOUNT_ID-us-east-2-an/*"
     },
     {
       "Sid": "FunctionRolesNamedForTheStack",
@@ -21,11 +21,16 @@
         "iam:DeleteRole",
         "iam:GetRole",
         "iam:UpdateRole",
+        "iam:UpdateAssumeRolePolicy",
         "iam:TagRole",
         "iam:UntagRole",
+        "iam:ListRoleTags",
         "iam:PutRolePolicy",
         "iam:GetRolePolicy",
         "iam:DeleteRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListInstanceProfilesForRole",
         "iam:PassRole"
       ],
       "Resource": "arn:aws:iam::ACCOUNT_ID:role/bitelog-*"
@@ -44,63 +49,28 @@
     {
       "Sid": "DynamoDBTablesNamedForTheStack",
       "Effect": "Allow",
-      "Action": [
-        "dynamodb:CreateTable",
-        "dynamodb:DeleteTable",
-        "dynamodb:DescribeTable",
-        "dynamodb:UpdateTable",
-        "dynamodb:DescribeTimeToLive",
-        "dynamodb:UpdateTimeToLive",
-        "dynamodb:DescribeContinuousBackups",
-        "dynamodb:UpdateContinuousBackups",
-        "dynamodb:TagResource",
-        "dynamodb:UntagResource",
-        "dynamodb:ListTagsOfResource"
-      ],
+      "Action": "dynamodb:*",
       "Resource": "arn:aws:dynamodb:us-east-2:ACCOUNT_ID:table/bitelog-*"
     },
     {
-      "Sid": "PhotoBucketNamedForTheStack",
+      "Sid": "BucketsNamedForTheStack",
       "Effect": "Allow",
-      "Action": [
-        "s3:CreateBucket",
-        "s3:DeleteBucket",
-        "s3:ListBucket",
-        "s3:GetBucket*",
-        "s3:PutBucket*",
-        "s3:DeleteBucketPolicy",
-        "s3:GetEncryptionConfiguration",
-        "s3:PutEncryptionConfiguration",
-        "s3:GetLifecycleConfiguration",
-        "s3:PutLifecycleConfiguration"
-      ],
+      "Action": "s3:*",
       "Resource": "arn:aws:s3:::bitelog-*"
     },
     {
-      "Sid": "NeverReconfigureTheArtifactBucketWhichAlsoMatchesBitelogStar",
+      "Sid": "ArtifactBucketIsReadOnlyEvenThoughItMatchesBitelogStar",
       "Effect": "Deny",
-      "Action": [
-        "s3:CreateBucket",
-        "s3:DeleteBucket",
-        "s3:PutBucket*",
-        "s3:DeleteBucketPolicy",
-        "s3:PutEncryptionConfiguration",
-        "s3:PutLifecycleConfiguration"
-      ],
-      "Resource": "arn:aws:s3:::bitelog-sam-artifacts-ACCOUNT_ID-us-east-2-an"
+      "NotAction": ["s3:GetObject", "s3:GetObjectVersion", "s3:GetBucketLocation", "s3:ListBucket"],
+      "Resource": [
+        "arn:aws:s3:::bitelog-sam-artifacts-ACCOUNT_ID-us-east-2-an",
+        "arn:aws:s3:::bitelog-sam-artifacts-ACCOUNT_ID-us-east-2-an/*"
+      ]
     },
     {
       "Sid": "LogGroupsForTheStack",
       "Effect": "Allow",
-      "Action": [
-        "logs:CreateLogGroup",
-        "logs:DeleteLogGroup",
-        "logs:PutRetentionPolicy",
-        "logs:DeleteRetentionPolicy",
-        "logs:TagResource",
-        "logs:UntagResource",
-        "logs:ListTagsForResource"
-      ],
+      "Action": "logs:*",
       "Resource": "arn:aws:logs:us-east-2:ACCOUNT_ID:log-group:/aws/lambda/bitelog-*"
     },
     {
@@ -126,16 +96,15 @@
         "cognito-idp:CreateUserPool",
         "cognito-idp:DeleteUserPool",
         "cognito-idp:UpdateUserPool",
-        "cognito-idp:DescribeUserPool",
         "cognito-idp:SetUserPoolMfaConfig",
-        "cognito-idp:GetUserPoolMfaConfig",
         "cognito-idp:CreateUserPoolClient",
         "cognito-idp:DeleteUserPoolClient",
         "cognito-idp:UpdateUserPoolClient",
-        "cognito-idp:DescribeUserPoolClient",
         "cognito-idp:TagResource",
         "cognito-idp:UntagResource",
-        "cognito-idp:ListTagsForResource"
+        "cognito-idp:Describe*",
+        "cognito-idp:Get*",
+        "cognito-idp:List*"
       ],
       "Resource": "*"
     }

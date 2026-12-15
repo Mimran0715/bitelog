@@ -2,6 +2,19 @@
 
 Status: Draft. A serverless AWS food journal built as a portfolio project. This doc was generated with Claude based on OG Design.
 
+## 0. Decisions made during the build (December 2026)
+
+These supersede the draft sections they mention.
+
+- **IaC: AWS SAM** (section 4). Region **us-east-2**.
+- **Model: Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`, a config value). Nova (v1) Lite reached end of life on 2026-09-30.
+- **Synchronous analysis** (sections 4 and 7). Text and photo extraction happens inside the chat request, and the user confirms an editable draft before anything is saved. There's no S3-event analysis Lambda and no `pending` status.
+- **One chat endpoint with tool use** (section 6): `POST /chat`, where the model calls `log_entry`, `query_entries` or `get_stats`. The "AI companion chat" moved from deferred to core.
+- **Public demo** (section 9). Anonymous visitors use a separate HTTP API (`/demo/*`) without an authorizer: read-only sample data, chat with a global daily cap, no photos. There's no demo Cognito user.
+- **Entry sort key** (section 5): `ENTRY#<yyyymmddThhmmssZ>-<rand>`. The part after `ENTRY#` is the entry id, so `DELETE /food-entries/{id}` needs no extra lookup.
+- **Budgets:** alerts at $10 and $25 (section 8).
+- **Not built yet:** daily stats rollups via Streams (stats are computed on read), `PATCH` for entries, `/journal`, `/ai/summarize`, account deletion.
+
 ## 1. Overview
 
 BiteLog is an AI-powered food journal built around frictionless entry. Users log meals as text or photos, check in daily on subjective outcomes (skin, sleep, energy), and get insights that correlate food patterns with those outcomes.

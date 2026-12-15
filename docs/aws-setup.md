@@ -48,6 +48,8 @@ This role is what actually creates the Lambdas, the table, the API and so on. Yo
 2. Skip the managed policies and name the role `cfn-exec-bitelog`.
 3. Open the role, choose **Add permissions → Create inline policy → JSON**, and paste in `docs/iam/cfn-exec-policy.json` with `ACCOUNT_ID` filled in. Name it `bitelog-stack-resources`.
 
+If you change this file later (for example when a new kind of resource is added), edit the inline policy and paste the new version.
+
 ## 5. Deploy user with MFA
 
 1. **IAM → Policies → Create policy → JSON**. Paste in `docs/iam/deployer-policy.json` with `ACCOUNT_ID` filled in, and name it `BiteLogDeployer`.
@@ -91,9 +93,19 @@ aws bedrock-runtime converse --profile bitelog --region us-east-2 \
 
 An `AccessDeniedException` here usually means a placeholder `ACCOUNT_ID` is left in the policy.
 
+### If the smoke test says "Too many tokens per day"
+
+`ThrottlingException: Too many tokens per day` on the very first call means Bedrock's quota for the model is applied at 0 on your account. That is common for new accounts and for Free plan accounts. It's not caused by your request, and you can't raise it yourself.
+
+1. Check **Service Quotas → Amazon Bedrock** (us-east-2). Search "Nova 2 Lite" and compare the *Applied* value of the cross-region tokens-per-day quota with the *AWS default*.
+2. Free plan accounts: consider upgrading to the Paid plan (**Billing → Free plan → Upgrade**); remaining credits carry over. Don't join an AWS Organization to do it, which expires the credits.
+3. Open a case in **Support Center** asking for the default Bedrock quotas for `us.amazon.nova-2-lite-v1:0` in us-east-2.
+
+Nothing else is blocked meanwhile: the stack deploys with `ModelProvider=mock` (the default), and switching to Bedrock later is one parameter.
+
 ## Why it's set up this way (interview notes)
 
-- **Two-layer deploy permissions.** The human user can only drive CloudFormation and pass it one role. The execution role can only touch resources whose names start with the stack name `bitelog-`, and the only managed policy it can attach to a role is `AWSLambdaBasicExecutionRole`. **Known gap:** it can still write inline policies on `bitelog-*` roles. The next step would be an IAM permissions boundary on every function role.
+- **Two-layer deploy permissions.** The human user can only drive CloudFormation and pass it one role. The execution role can only touch resources whose names start with the stack name `bitelog-`, and the only managed policy it can attach to a role is `AWSLambdaBasicExecutionRole`. Within that name scope it allows whole services (`dynamodb:*`, `s3:*`, `logs:*`), because CloudFormation reads back many settings after creating a resource and those lists change over time. An explicit `Deny` keeps the artifact bucket read-only even though its name also starts with `bitelog-`. **Known gap:** it can still write inline policies on `bitelog-*` roles. The next step would be an IAM permissions boundary on every function role.
 - **Cognito and API Gateway** IDs are generated, so those statements can't be scoped by name. That is noted in the statement `Sid`s.
 - **Alternative to access keys.** IAM Identity Center (`aws configure sso`) issues short-lived credentials instead of a long-lived key, which is what I'd use for a team. CI will use GitHub OIDC with no stored keys at all (design doc §11).
 - **Model:** `us.amazon.nova-2-lite-v1:0` is a US cross-region inference profile. Bedrock can route requests to other US regions for capacity, which is why the Lambda's IAM policy lists the foundation model in any region (`arn:aws:bedrock:*::foundation-model/...`) as well as the profile. Nova (v1) Lite reached end of life on 2026-09-30, so Nova 2 Lite replaces it. The model ID is a config value.
