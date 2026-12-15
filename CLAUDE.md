@@ -21,7 +21,7 @@ There is no test suite or test runner yet. Both `package-lock.json` and `pnpm-lo
 
 Docker: `Dockerfile` runs `next dev` on 0.0.0.0:3000. `docker-compose.yaml` is empty.
 
-Environment (see `.env.example`): `POSTGRES_URL` (the code appends `?sslmode=require`, so a local Postgres needs `ssl=on`) and `AUTH_SECRET`. When running `next start` locally (not on Vercel), also set `AUTH_TRUST_HOST=true`.
+Environment (see `.env.example`): `POSTGRES_URL` (the code adds `sslmode=require` unless the URL sets one, so a local Postgres needs `ssl=on` or `?sslmode=disable`). The connection in `app/db.ts` is lazy, so pages render without a database and only account actions fail and `AUTH_SECRET`. When running `next start` locally (not on Vercel), also set `AUTH_TRUST_HOST=true`.
 
 ## Architecture (current code)
 
